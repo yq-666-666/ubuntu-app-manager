@@ -10,7 +10,7 @@ source_dir="$(dirname -- "$(readlink -f -- "$0")")"
 out="${1:-$source_dir/dist}"
 read -r version homepage < <(/usr/bin/python3 -I "$source_dir/src/app_info.py")
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-release="$version-2"
+release="$version-1"
 filename="ubuntu-app-manager_${release}_all.deb"
 mkdir -p -- "$out"
 out="$(realpath -- "$out")"
