@@ -1,0 +1,435 @@
+/* GTK 4.6 · 跟随系统字号，保留原生窗口控制与键盘焦点。 */
+@define-color ink #1b2339;
+@define-color muted #626b80;
+@define-color accent #504bd1;
+@define-color violet #ecebfd;
+@define-color rule #e7e9f0;
+@define-color rail #f5f6fa;
+@define-color hover #f7f8fd;
+
+window.manager, .manager .library, .manager .topbar {
+    background: #fff;
+    color: @ink;
+}
+.manager .titlebar, .manager windowhandle {
+    padding: 0;
+    border: none;
+    background: transparent;
+    box-shadow: none;
+}
+.manager .topbar { min-height: 68px; }
+.manager .brand, .manager .sidebar {
+    background: @rail;
+    border-right: 1px solid @rule;
+}
+.manager .brand { min-width: 178px; padding: 0 11px 0 19px; }
+.manager .brand-name { font-size: 1.21em; font-weight: 800; letter-spacing: 0.3px; }
+.manager .search-tools { padding: 0 10px 0 25px; border-bottom: 1px solid @rule; }
+.manager .search-tools separator { min-width: 1px; background: @rule; margin: 20px 1px; }
+.manager windowcontrols { padding: 0 1px 0 0; border-spacing: 5px; }
+.manager windowcontrols button { min-width: 26px; min-height: 26px; padding: 0; }
+.manager .search-box {
+    min-height: 38px;
+    padding: 0 11px;
+    margin: 13px 7px 13px 0;
+    border-radius: 10px;
+    border: 1px solid #e6e8f0;
+    background: #f6f7fa;
+    color: @ink;
+    box-shadow: none;
+    outline: none;
+}
+.manager .search-box:focus-within {
+    background: #fff;
+    border-color: #7772eb;
+    box-shadow: 0 0 0 3px alpha(@accent,.09);
+}
+.manager .search-box image { color: @muted; }
+.manager .search-box placeholder { color: #616b80; opacity: 1; }
+.manager .search-box text { margin: 0 5px; }
+.manager .search-box selection { background: #ceccfc; color: @ink; }
+.keycap {
+    font-size: .81em;
+    font-weight: 500;
+    padding: 2px 7px;
+    border: 1px solid @rule;
+    border-radius: 5px;
+    background: #fff;
+    color: @muted;
+}
+.manager .search-tools .keycap { margin-right: 18px; }
+.manager button:not(.titlebutton), .manager-menu button, .manager-dialog .primary {
+    background-image: none;
+    text-shadow: none;
+    -gtk-icon-shadow: none;
+    box-shadow: none;
+    transition: background-color 120ms, color 120ms, border-color 120ms;
+}
+.manager .nav-item, .manager .quiet, .manager .icon-button,
+.manager .sort-menu, .manager .star-button, .manager .open-action, .manager .tile-launch,
+.manager .view-switch button, .manager-menu .menu-action, .manager .close-toast {
+    border: none;
+    border-radius: 8px;
+    padding: 0;
+    background: transparent;
+    color: @muted;
+}
+.manager .icon-button, .manager .star-button {
+    min-width: 32px;
+    min-height: 32px;
+}
+.manager .search-tools .icon-button {
+    min-height: 35px;
+    min-width: 35px;
+}
+.manager .icon-button:hover, .manager .sort-menu:hover,
+.manager .star-button:hover, .manager .quiet:hover, .manager .tile-launch:hover {
+    background: alpha(@accent,.075);
+    color: @accent;
+}
+.manager button:focus-visible, .manager checkbutton:focus-visible,
+.manager-dialog button:focus-visible, .manager-menu button:focus-visible {
+    outline: 2px solid #756de9;
+    outline-offset: -2px;
+}
+.manager .nav { margin: 10px 13px; }
+.manager .nav-item {
+    min-height: 34px;
+    padding: 0 12px;
+    font-weight: 500;
+    color: #46516a;
+    border-radius: 9px;
+}
+.manager .nav-item:hover { background: #eaedf4; }
+.manager .nav-item:checked { background: #e5e5fc; color: #4740bf; font-weight: 700; }
+.manager .nav-item image { color: #69758c; }
+.manager .nav-item:checked image, .manager .nav-item:checked .nav-count { color: #5148d4; }
+.manager .nav-count { font-size: .9em; font-weight: 500; color: #707a90; }
+.manager .nav-section { color: @muted; margin: 0 0 6px 12px; font-weight: 600; font-size: .85em; }
+.manager .nav separator, .manager-menu separator { background: #e0e3ec; min-height: 1px; }
+.manager .nav-footer { margin: 0 13px 14px; padding-top: 11px; border-top: 1px solid #e1e5ee; }
+.manager .nav-footer .nav-item { min-height: 36px; font-size: .95em; }
+.manager .library { padding: 0 23px; }
+.manager .library-head { min-height: 76px; }
+.manager .job-bar {
+    background: #f1f2ff;
+    border: 1px solid #ddddfa;
+    border-radius: 10px;
+    color: #4741c2;
+    padding: 11px 14px;
+    margin-bottom: 12px;
+}
+.manager .job-title { font-weight: 700; }
+.manager .job-bar spinner { min-width: 21px; min-height: 21px; }
+.manager .job-bar .outline { min-height: 32px; }
+.manager .job-bar.job-error { color: #904807; background: #fff6e8; border-color: #f3ddb7; }
+.manager.night .job-bar { color: #c6c3ff; background: #313259; border-color: #434671; }
+.manager.night .job-bar.job-error { color: #ffc489; background: #483322; border-color: #614831; }
+.manager .title, .manager-dialog .title { font-size: 1.55em; font-weight: 800; letter-spacing: .3px; }
+.manager .counter {
+    font-weight: 650;
+    font-size: .92em;
+    min-width: 19px;
+    padding: 2px 7px;
+    border-radius: 7px;
+    color: @accent;
+    background: @violet;
+}
+.manager .sort-menu { padding: 0 10px; min-height: 34px; font-size: .92em; }
+.manager .view-switch { background: #eef0f5; padding: 3px; border-radius: 9px; }
+.manager .view-switch button { min-width: 35px; min-height: 28px; border-radius: 6px; }
+.manager .view-switch button:hover { color: @accent; }
+.manager .view-switch button:checked {
+    background: white;
+    box-shadow: 0 1px 3px alpha(#192340,.11);
+    color: @accent;
+}
+.manager .column-bar {
+    background: #f5f6fa;
+    color: @muted;
+    min-height: 39px;
+    border-radius: 8px;
+    font-size: .88em;
+    font-weight: 500;
+    padding: 0 12px;
+}
+.manager .app-list, .manager .tiles, .manager viewport { background: transparent; }
+.manager .app-list > row {
+    border: none;
+    padding: 0;
+    border-bottom: 1px solid @rule;
+    color: @ink;
+    background: transparent;
+}
+.manager .app-list > row:hover { background: @hover; }
+.manager .app-row { padding: 0 12px; min-height: 70px; }
+.manager .pick { padding: 0; margin: 0; min-width: 23px; min-height: 28px; }
+.manager .pick check {
+    min-width: 15px;
+    min-height: 15px;
+    margin: 0;
+    padding: 0;
+    background: #fff;
+    color: #fff;
+    border: 1px solid #828da3;
+    border-radius: 5px;
+    box-shadow: none;
+    -gtk-icon-shadow: none;
+}
+.manager .pick:hover check { border-color: @accent; }
+.manager .pick check:checked, .manager .pick check:indeterminate { background: @accent; border-color: @accent; }
+.manager .app-name { font-size: 1.035em; font-weight: 650; }
+.manager .warning { color: #9c4c00; font-size: .9em; }
+.manager .app-caption, .manager .secondary, .manager-dialog .secondary {
+    font-size: .9em;
+    color: @muted;
+}
+.manager .source { min-width: 89px; }
+.manager .app-row .source { color: @muted; font-size: .91em; }
+.manager .desktop-header { min-width: 134px; }
+.manager .operations-header { min-width: 138px; }
+.manager .desktop-action {
+    min-width: 132px;
+    min-height: 32px;
+    border: 1px solid #dce0eb;
+    color: #414d64;
+    background: #fff;
+    font-size: .91em;
+    font-weight: 500;
+    padding: 0;
+    border-radius: 8px;
+}
+.manager .desktop-action:hover { background: #f3f2ff; color: @accent; border-color: #aba8fa; }
+.manager .on-desktop { background: #e9f7f2; color: #126d55; border-color: #e9f7f2; }
+.manager .on-desktop:hover { background: #d9f1e9; border-color: #90ceba; }
+.manager .desktop-action:disabled { color: #8d4612; border-color: #f2dbb8; background: #fff3dc; }
+.manager .open-action {
+    min-width: 54px;
+    min-height: 33px;
+    font-size: .94em;
+    font-weight: 600;
+    color: @accent;
+}
+.manager .open-action:hover { background: @violet; }
+.manager .uninstall-action {
+    min-width: 54px;
+    min-height: 33px;
+    padding: 0;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: #b23544;
+    font-size: .94em;
+    font-weight: 600;
+}
+.manager .uninstall-action:hover { background: #fcecef; }
+.manager .app-tile .uninstall-action { min-width: 45px; }
+.manager.night .uninstall-action { color: #ff98a4; }
+.manager.night .uninstall-action:hover { background: #512e39; }
+.manager .star-button { color: #68758b; }
+.manager .star-button.saved, .manager .star-button:hover { color: #c37f09; }
+.manager .star-button:hover { background: #fff4da; }
+.manager .tiles { margin: 13px 1px; padding: 0; }
+.manager .tiles > flowboxchild { padding: 0; margin: 0; background: none; }
+.manager .app-tile {
+    min-width: 153px;
+    padding: 7px 10px 13px;
+    border-radius: 13px;
+    border: 1px solid #e1e4ee;
+    background: #fff;
+    color: @ink;
+}
+.manager .app-tile:hover { border-color: #bfbcf5; }
+.manager .app-tile .tile-launch { padding: 4px 0 10px; color: @ink; }
+.manager .app-tile .app-name { font-size: .96em; }
+.manager .batch-bar { min-height: 67px; border-top: 1px solid @rule; }
+.manager .selection-text { font-weight: 600; }
+.manager .primary, .manager-dialog .primary, .manager .quiet, .manager .outline {
+    padding: 0 14px;
+    min-height: 36px;
+    font-weight: 600;
+    border-radius: 9px;
+    font-size: .95em;
+}
+.manager .primary, .manager-dialog .primary {
+    background: @accent;
+    color: #fff;
+    border: 1px solid @accent;
+}
+.manager .primary:hover, .manager-dialog .primary:hover { background: #423dbd; }
+.manager .outline { border: 1px solid #dce0eb; background: #fff; color: @ink; }
+.manager .outline:hover { border-color: #afaff0; color: @accent; }
+.manager .primary:disabled, .manager .outline:disabled { opacity: .47; }
+.manager .toast {
+    background: #242944;
+    color: white;
+    box-shadow: 0 3px 10px alpha(#15192f,.15);
+    padding: 8px 10px 8px 16px;
+    border-radius: 12px;
+}
+.manager .toast label { color: white; font-size: .95em; }
+.manager .close-toast { color: #eceafa; min-width: 28px; min-height: 28px; }
+.manager .close-toast:hover { background: alpha(white,.15); }
+.manager .empty { margin: 20px 12px; }
+.manager .empty image { color: #8887d5; margin-bottom: 8px; }
+.manager .empty-title { font-size: 1.25em; font-weight: 700; }
+.manager .icon-button:checked, .manager .sort-menu:checked {
+    color: @accent;
+    background: @violet;
+}
+.manager-menu {
+    padding: 6px;
+    background: #fff;
+    border: 1px solid @rule;
+    border-radius: 12px;
+    box-shadow: 0 4px 14px alpha(#121633,.16);
+}
+.manager .manager-menu .menu-action { padding: 0 12px; min-width: 154px; min-height: 36px; color: @ink; }
+.manager-menu .menu-action:hover { background: @rail; }
+.manager .manager-menu .danger-text { color: #c43142; }
+.manager-menu separator { margin: 4px 5px; }
+.manager-dialog .dialog-body { padding: 20px 22px; border-spacing: 14px; }
+.manager-dialog .secondary { color: alpha(@theme_fg_color,.76); }
+.manager-dialog .file-icon { background: #f9fafc; border-radius: 9px; }
+.cli-icon { background: alpha(@muted,.10); color: #626e85; border-radius: 10px; }
+.cli-icon.npm { background: alpha(@accent,.10); color: @accent; }
+.cli-icon.self-updater { background: alpha(#119b86,.10); color: #117864; }
+.manager-dialog .dialog-message { line-height: 1.45; }
+.manager-dialog .dialog-detail {
+    font-size: .93em;
+    padding: 12px;
+    background: alpha(@theme_fg_color,.06);
+    border-radius: 9px;
+}
+
+/* 深色主题 */
+window.manager.night, .manager.night .library, .manager.night .topbar,
+.manager.night .app-list > row, .manager.night .app-tile { background: #22232c; color: #f1f2fa; }
+.manager.night .sidebar, .manager.night .brand { background: #1b1c25; border-color: #333541; }
+.manager.night .manager-menu { background: #2b2d39; border-color: #464a5e; }
+.manager.night .manager-menu .menu-action { color: #f1f2fa; }
+.manager.night .manager-menu .menu-action:hover { background: #3b3d50; }
+.manager.night .manager-menu .danger-text { color: #ff929f; }
+.manager.night .cli-icon { background: #373c49; color: #c0c8da; }
+.manager.night .cli-icon.npm { background: #37365c; color: #c4c2ff; }
+.manager.night .cli-icon.self-updater { background: #203f3e; color: #7ad8c8; }
+.manager.night .manager-menu separator { background: #464a5e; }
+.manager.night .nav-item, .manager.night .nav-item image, .manager.night .nav-count,
+.manager.night .nav-section, .manager.night .search-box image, .manager.night .icon-button,
+.manager.night .sort-menu, .manager.night .secondary,
+.manager.night .app-caption, .manager.night .source, .manager.night .quiet, .manager.night .star-button,
+.manager.night .view-switch button, .manager.night .column-bar, .manager.night .search-box placeholder { color: #b3bbcf; }
+.manager.night .search-tools, .manager.night .nav-footer, .manager.night .batch-bar,
+.manager.night .app-list > row, .manager.night .app-tile { border-color: #373948; }
+.manager.night .nav-item:hover, .manager.night .app-list > row:hover { background: #2b2d39; }
+.manager.night .icon-button:checked, .manager.night .sort-menu:checked,
+.manager.night .nav-item:checked, .manager.night .counter, .manager.night .open-action:hover,
+.manager.night .nav-item:checked image, .manager.night .nav-item:checked .nav-count { color: #c4c2ff; background: #37365c; }
+.manager.night .open-action, .manager.night .view-switch button:checked { color: #b1afff; }
+.manager.night .nav separator, .manager.night .search-tools separator { background: #3b3d47; }
+.manager.night .search-box, .manager.night .keycap, .manager.night .desktop-action,
+.manager.night .pick check:not(:checked):not(:indeterminate), .manager.night .outline {
+    background: #30323e;
+    border-color: #464a5e;
+    color: #e9ebf5;
+}
+.manager.night .desktop-action:hover { background: #434469; }
+.manager.night .search-box:focus-within { border-color: #908aff; }
+.manager.night .column-bar, .manager.night .view-switch { background: #2b2d39; }
+.manager.night .view-switch button:checked { background: #464961; }
+.manager.night .on-desktop { color: #85e5c3; background: #1b423d; border-color: #1b423d; }
+.manager.night .on-desktop:hover { background: #235249; }
+.manager.night .star-button.saved, .manager.night .star-button:hover { color: #f8bd59; }
+.manager.night .star-button:hover { background: #463a27; }
+.manager.night .tile-launch { color: #f1f2fa; }
+.manager.night .pick check:not(:checked):not(:indeterminate) { border-color: #79849c; }
+.manager.night .warning { color: #ffba71; }
+.manager.night .file-icon { background: #f9fafc; border-radius: 9px; }
+.manager.night .desktop-action:disabled { background: #442f25; color: #ffba71; border-color: #765033; }
+.manager .app-list > row:disabled, .manager .tiles > flowboxchild:disabled { opacity: .62; }
+.manager .app-list > row:disabled .desktop-action,
+.manager .tiles > flowboxchild:disabled .desktop-action {
+    color: @muted;
+    border-color: @rule;
+    background: transparent;
+}
+.manager.night .app-list > row:disabled .desktop-action,
+.manager.night .tiles > flowboxchild:disabled .desktop-action { color: #b3bbcf; border-color: #4a4d60; }
+
+/* 应用更新 */
+.manager .nav-item .nav-count.has-updates {
+    background: @accent;
+    color: white;
+    padding: 1px 7px;
+    border-radius: 10px;
+    font-weight: 700;
+}
+.manager .update-status {
+    background: #f4f4ff;
+    border: 1px solid #e6e6fc;
+    color: #4b4896;
+    padding: 4px 12px;
+    margin: 0 0 12px;
+    min-height: 37px;
+    border-radius: 9px;
+    font-size: .94em;
+}
+.manager .update-status.check-error { background: #fff6e8; border-color: #f3ddb7; color: #904807; }
+.manager .update-status .open-action { min-width: 68px; }
+.manager .update-status spinner { min-width: 17px; min-height: 17px; }
+.manager .update-status progress { background: @accent; }
+.manager .update-channel { min-width: 114px; }
+.manager .update-size { min-width: 92px; }
+.manager .update-action { min-width: 54px; padding: 0; }
+.manager .app-row .update-channel, .manager .app-row .update-size { color: @muted; font-size: .91em; }
+.manager .security-mark { color: #128466; }
+.manager .open-action:disabled, .manager .pick:disabled { opacity: .52; }
+.manager.night .update-status { color: #c6c3ff; background: #313259; border-color: #434671; }
+.manager.night .update-status.check-error { color: #ffc489; background: #483322; border-color: #614831; }
+.manager.night .update-status progress { background: #938cf8; }
+.manager.night .security-mark { color: #85e5c3; }
+.manager.night .app-row .update-channel, .manager.night .app-row .update-size { color: #b3bbcf; }
+
+/* 本地 DEB 安装 */
+.manager .deb-drop {
+    background: #f5f5ff;
+    border: 1px dashed #aaa8e9;
+    color: #4741ba;
+    border-radius: 13px;
+    padding: 17px 20px;
+    min-height: 56px;
+}
+.manager .deb-drop .job-title { font-size: 1.1em; }
+.manager .deb-drop spinner { min-width: 30px; min-height: 30px; }
+.manager .deb-drop progress { background: @accent; }
+.manager .deb-drop.deb-error {
+    border: 1px solid #f3ddb7;
+    background: #fff6e8;
+    color: #904807;
+}
+.manager .deb-heading { min-height: 56px; margin-top: 9px; border-bottom: 1px solid @rule; }
+.manager .deb-heading .quiet { padding: 0 9px; font-weight: 500; }
+.manager.night .deb-drop { background: #313259; border-color: #665ea5; color: #ccc8ff; }
+.manager.night .deb-drop.deb-error { color: #ffc489; background: #483322; border-color: #614831; }
+.manager.night .deb-drop progress { background: #938cf8; }
+.manager.night .deb-heading { border-color: #373948; }
+.manager .deb-hint {
+    padding: 17px 24px;
+    background: @accent;
+    color: white;
+    font-weight: 700;
+    border-radius: 13px;
+    box-shadow: 0 6px 18px alpha(#191644, .23);
+}
+
+/* 独立更新渠道 */
+.channels .channel-page { padding: 20px 22px; }
+.channels .channel-title { font-size: 1.2em; font-weight: 700; }
+.channels .channel-list { border: 1px solid alpha(@theme_fg_color,.13); border-radius: 10px; }
+.channels .channel-row { padding: 10px 12px; }
+.channels .channel-name { font-weight: 650; }
+.channels .channel-kind { font-size: .91em; font-weight: 600; color: @theme_selected_bg_color; }
+.channels .channel-state, .channels .channel-error { font-size: .92em; }
+.channels .channel-state { color: alpha(@theme_fg_color,.85); }
+.channels .channel-error { color: mix(@theme_fg_color, #ec7a20, .71); }
+.channels .channel-option { padding: 5px 12px; }

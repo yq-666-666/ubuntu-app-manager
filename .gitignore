@@ -1,0 +1,29 @@
+# Python environments, test results and editor state
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage*
+htmlcov/
+.idea/
+.vscode/
+*~
+*.swp
+
+# Local credentials and configuration
+.env
+.env.*
+*.key
+*.pem
+*.log
+
+# Packages, staging, development notes and local video production
+/dist/
+/build/
+*.deb
+*.deb.sha256
+/notes/
+/film/

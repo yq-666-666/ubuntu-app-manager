@@ -1,0 +1,39 @@
+name: Ubuntu tests and DEB build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test and package on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-26.04]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install GTK and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            python3-gi python3-apt gir1.2-gtk-4.0 gir1.2-atspi-2.0 \
+            apt-utils pkexec bubblewrap xvfb xauth x11-utils desktop-file-utils \
+            shared-mime-info adwaita-icon-theme fonts-noto-cjk librsvg2-common
+      - name: Run tests in a temporary desktop
+        run: ./test.sh
+      - name: Verify desktop files and rebuild the DEB
+        run: |
+          ./build-deb.sh
+          (cd dist && sha256sum -c *.deb.sha256)
+          ./build-deb.sh "$RUNNER_TEMP/rebuild"
+          cmp dist/*.deb "$RUNNER_TEMP"/rebuild/*.deb
+          dpkg-deb --info dist/*.deb

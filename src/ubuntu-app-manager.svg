@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>应用管家</title>
+  <defs>
+    <linearGradient id="rim" x2="0" y2="1">
+      <stop stop-color="#979dff"/>
+      <stop offset="1" stop-color="#5354d6"/>
+    </linearGradient>
+    <linearGradient id="apricot" x1=".2" y1="0" x2=".7" y2="1">
+      <stop stop-color="#ffcf66"/>
+      <stop offset="1" stop-color="#ff7936"/>
+    </linearGradient>
+    <linearGradient id="mint" x1=".2" y1="0" x2=".6" y2="1">
+      <stop stop-color="#79f2cc"/>
+      <stop offset="1" stop-color="#12bba9"/>
+    </linearGradient>
+    <linearGradient id="base">
+      <stop stop-color="#3932b3"/>
+      <stop offset=".14" stop-color="#4947d8"/>
+      <stop offset=".5" stop-color="#4134c7"/>
+      <stop offset=".86" stop-color="#4434c7"/>
+      <stop offset="1" stop-color="#3429a7"/>
+    </linearGradient>
+    <linearGradient id="front" x1=".3" y1="0" x2=".65" y2="1">
+      <stop stop-color="#7b87ff"/>
+      <stop offset=".56" stop-color="#6063f2"/>
+      <stop offset="1" stop-color="#5448e4"/>
+    </linearGradient>
+    <path id="tray" d="M8 65Q8 55 18 55H37Q42 55 45 60L47 63Q49 67 55 67H73Q79 67 81 63L83 60Q86 55 91 55H110Q120 55 120 65V96C120 106 112 114 102 114H26C16 114 8 106 8 96Z"/>
+    <g id="apps">
+      <rect x="50" y="77" width="12" height="12" rx="3.5"/>
+      <rect x="67" y="76" width="12" height="12" rx="3.5" transform="rotate(12 73 82)"/>
+      <rect x="50" y="93" width="12" height="12" rx="3.5"/>
+      <rect x="66" y="93" width="12" height="12" rx="3.5"/>
+    </g>
+  </defs>
+  <g xmlns:xlink="http://www.w3.org/1999/xlink">
+    <rect x="11" y="74" width="106" height="48" rx="19" fill="#221976" opacity=".1"/>
+    <path d="M8 65Q8 61 10 55L17 37Q20 29 30 29H98Q108 29 111 37L118 55Q120 61 120 65V82H8Z" fill="url(#rim)"/>
+    <path d="M13 64L21 40Q23 34 31 34H97Q105 34 107 40L115 64V80H13Z" fill="#362e9b"/>
+    <g transform="rotate(-14 44 40)">
+      <rect x="23" y="14" width="42" height="58" rx="10" fill="#ffe39d"/>
+      <rect x="23" y="16" width="42" height="56" rx="10" fill="url(#apricot)"/>
+    </g>
+    <g transform="rotate(13 83 41)">
+      <rect x="59.5" y="22" width="43" height="57" rx="10" fill="#562672" opacity=".15"/>
+      <rect x="61" y="18" width="43" height="57" rx="10" fill="#acffe2"/>
+      <rect x="61" y="20" width="43" height="55" rx="10" fill="url(#mint)"/>
+    </g>
+    <use xlink:href="#tray" y="5" fill="url(#base)"/>
+    <use xlink:href="#tray" y="-2" fill="#a9b7ff"/>
+    <use xlink:href="#tray" fill="url(#front)"/>
+    <use xlink:href="#apps" y="2" fill="#31269c" opacity=".38"/>
+    <use xlink:href="#apps" fill="#fff"/>
+  </g>
+</svg>
