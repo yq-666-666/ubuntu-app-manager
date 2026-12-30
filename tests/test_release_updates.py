@@ -81,6 +81,25 @@ class ReleaseTests(unittest.TestCase):
     def check(self):
         return releases.check_one(self.app, self.source, self.client)
 
+    def test_dpkg_receives_only_the_header_with_a_known_input_size(self):
+        # dpkg-deb 1.23 checks fstat(0).st_size before reading an archive on stdin.
+        data = releases._header(self.client, Response(self.deb))
+        real_run = subprocess.run
+        streams = []
+
+        def check_size(cmd, **kwargs):
+            stream = kwargs.get("stdin")
+            self.assertIsNotNone(stream)
+            self.assertEqual(os.fstat(stream.fileno()).st_size, len(data))
+            self.assertEqual(stream.tell(), 0)
+            streams.append(stream)
+            return real_run(cmd, **kwargs)
+
+        with patch.object(releases.subprocess, "run", side_effect=check_size):
+            self.assertEqual(releases._control(data), ["example-editor", "2.0-1", "amd64"])
+        self.assertEqual(len(streams), 1)
+        self.assertTrue(streams[0].closed)
+
     def test_direct_deb_checks_only_control_and_uses_dpkg_version(self):
         status = self.check()
         self.assertEqual((status.state, status.update.available, status.update.size),

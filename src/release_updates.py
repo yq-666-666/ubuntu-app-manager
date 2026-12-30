@@ -5,6 +5,7 @@ import hashlib
 import os
 import re
 import subprocess
+import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -83,12 +84,16 @@ def _header(client, res):
 
 
 def _control(data):
-    # dpkg 解析控制区，无需释放数据区。解析在子进程内限时、限制内存。
-    proc = subprocess.run(["/usr/bin/prlimit", "--as=268435456", "--cpu=4", "--",
-                           "/usr/bin/dpkg-deb", "--showformat=" + "\n".join(
-                               "$" + "{" + field + "}" for field in ("Package", "Version", "Architecture")),
-                           "--show", "-"], input=data, capture_output=True, timeout=6,
-                          env=dict(os.environ, LC_ALL="C", LANGUAGE="C"))
+    # dpkg-deb 1.23 会核对标准输入长度，管道的 st_size 为 0。
+    # 仅暂存有上限的控制区和数据区头，继续限制解析时间及内存。
+    show_format = "\n".join("${%s}" % key for key in ("Package", "Version", "Architecture"))
+    with tempfile.TemporaryFile() as header:
+        header.write(data)
+        header.seek(0)
+        proc = subprocess.run(["/usr/bin/prlimit", "--as=268435456", "--cpu=4", "--",
+                               "/usr/bin/dpkg-deb", "--showformat=" + show_format, "--show", "-"],
+                              stdin=header, capture_output=True, timeout=6,
+                              env=dict(os.environ, LC_ALL="C", LANGUAGE="C"))
     fields = proc.stdout.decode("ascii", errors="replace").split("\n")
     if (proc.returncode or len(fields) != 3 or not _VERSION.fullmatch(fields[1])
             or len(fields[1]) > 200):

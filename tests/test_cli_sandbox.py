@@ -80,9 +80,9 @@ def npm_in_container():
     # 容器中宿主的系统文件会映射到 nobody，复制一份用户自有的 Node 运行环境。
     prefix = home / ".local/opt/node-user-sandbox"
     (prefix / "bin").mkdir(parents=True)
-    shutil.copy2("/usr/bin/node", prefix / "bin/node")
+    shutil.copy2("/runtime/node", prefix / "bin/node")
     npm = prefix / "lib/node_modules/npm"
-    shutil.copytree(Path("/usr/bin/npm").resolve().parents[1], npm, symlinks=True)
+    shutil.copytree("/runtime/npm", npm, symlinks=True)
     (prefix / "bin/npm").symlink_to(npm / "bin/npm-cli.js")
     (prefix / "bin/npx").symlink_to(npm / "bin/npx-cli.js")
     catalog.APPLICATION_DIRS = [home / ".local/share/applications"]
@@ -137,7 +137,8 @@ def npm_in_container():
         # 安装测试包的初始版本。虚拟文件系统中没有宿主机的目录或注册表。
         threading.Thread(target=registry.serve_forever, daemon=True).start()
         try:
-            subprocess.run(["/usr/bin/npm", "install", "--global", "--prefix", str(prefix),
+            subprocess.run([prefix / "bin/node", npm / "bin/npm-cli.js",
+                            "install", "--global", "--prefix", str(prefix),
                             "--no-fund", "--no-audit", "--no-update-notifier", "--",
                             "@example/thing@1.0.0", "untouched@1.0.0"], check=True)
             groups = updates.group_apps(catalog.discover_apps())
@@ -175,12 +176,21 @@ class CliIntegrationTests(unittest.TestCase):
                                     cwd=SOURCE, env=env, text=True, capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
 
-    @unittest.skipUnless(shutil.which("bwrap") and Path("/usr/bin/npm").exists(), "需要 bwrap 和系统 npm")
+    @unittest.skipUnless(shutil.which("bwrap"), "需要 Bubblewrap")
     def test_isolated_real_npm_exact_version_then_uninstall(self):
+        # On CI, Node can live in a hosted tool cache outside /usr.
+        node, npm = shutil.which("node"), shutil.which("npm")
+        if not node or not npm:
+            self.skipTest("需要 Node.js 和 npm")
+        entry = Path(npm).resolve()
+        if entry.parts[-2:] != ("bin", "npm-cli.js") or not (entry.parents[1] / "package.json").is_file():
+            self.skipTest("未找到标准的 npm 安装目录")
         sandbox = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
                    "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
                    "--symlink", "usr/lib64", "/lib64", "--dev", "/dev", "--proc", "/proc",
                    "--tmpfs", "/tmp", "--tmpfs", "/etc", "--chdir", "/tmp",
+                   "--ro-bind", str(Path(node).resolve()), "/runtime/node",
+                   "--ro-bind", str(entry.parents[1]), "/runtime/npm",
                    "--ro-bind", str(SOURCE / "src"), "/project/src",
                    "--ro-bind", str(SOURCE / "tests"), "/project/tests",
                    "--setenv", "HOME", "/tmp/cli-home", "--setenv", "LC_ALL", "C.UTF-8",

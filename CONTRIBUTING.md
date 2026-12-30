@@ -22,7 +22,7 @@ sudo apt install python3-gi python3-apt gir1.2-gtk-4.0 gir1.2-atspi-2.0 \
 (cd dist && sha256sum -c *.deb.sha256)
 ```
 
-`test.sh` 使用临时 HOME 和 Xvfb。涉及软件包安装、卸载和更新的集成测试在断网的 Bubblewrap 环境里执行，使用临时包数据库和软件源。npm 集成测试还需要 `/usr/bin/npm`。缺少相应工具或无法创建命名空间时，这些测试会显示跳过原因。请检查测试输出中的 `skipped` 数量。
+`test.sh` 使用临时 HOME 和 Xvfb。涉及软件包安装、卸载和更新的集成测试在断网的 Bubblewrap 环境里执行，使用临时包数据库和软件源。npm 集成测试还需要在 PATH 中找到 Node.js 和标准 npm 安装目录。缺少相应工具或无法创建命名空间时，这些测试会显示跳过原因。请检查测试输出中的 `skipped` 数量。
 
 ## 代码位置
 

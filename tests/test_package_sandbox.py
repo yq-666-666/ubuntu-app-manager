@@ -86,7 +86,9 @@ class DistributionTests(unittest.TestCase):
                 "--clearenv", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
                 "--symlink", "usr/sbin", "/sbin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
                 "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/etc", "--tmpfs", "/var",
-                "--tmpfs", "/usr/share", "--ro-bind", tmp, "/inputs", "--setenv", "HOME", "/home/demo",
+                # Hosted runners can have additional launchers under /usr/local/share/applications.
+                "--tmpfs", "/usr/local", "--tmpfs", "/usr/share",
+                "--ro-bind", tmp, "/inputs", "--setenv", "HOME", "/home/demo",
                 "--setenv", "LC_ALL", "C.UTF-8", "--setenv", "PATH", "/runtime:/usr/bin:/usr/sbin:/bin:/sbin",
                 "--setenv", "GIO_USE_VFS", "local", "--setenv", "GSETTINGS_BACKEND", "memory",
                 "--setenv", "DBUS_SESSION_BUS_ADDRESS", "unix:path=/dev/null", "--setenv", "GSK_RENDERER", "cairo",
