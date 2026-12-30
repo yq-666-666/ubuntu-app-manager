@@ -161,12 +161,14 @@ def check_one(app, source, client):
     return result("failed", error)
 
 
-def scan(targets, progress, stop):
+def scan(targets, progress, stop, *, on_status=None):
     """分别检查同一批无 APT 源的应用。失败、关闭和取消均与已是最新版区分。"""
     choices = read_choices()
     installed = installed_packages(targets)
     results = {}
     total = len(installed)
+    if not total:
+        return ()
 
     def check(app):
         source = discover_source(app, choice=choices.get(app.target.package, ""))
@@ -174,7 +176,7 @@ def scan(targets, progress, stop):
             raise Stopped()
         return check_one(app, source, Client(stop))
 
-    with ThreadPoolExecutor(max_workers=5, thread_name_prefix="release") as pool:
+    with ThreadPoolExecutor(max_workers=min(12, total), thread_name_prefix="release") as pool:
         futures = {pool.submit(check, app): app for app in installed.values()}
         for future in as_completed(futures):
             app = futures[future]
@@ -185,6 +187,8 @@ def scan(targets, progress, stop):
             except (ValueError, OSError) as exc:
                 status = Status(app.target, app.version, Source("unknown", ""), "failed", str(exc))
             results[app.target] = status
+            if on_status is not None:
+                on_status(status)
             progress(len(results), total)
     return tuple(results[t] for t in targets if t in results)
 
@@ -200,7 +204,7 @@ class Download:
 def validate_sources(items):
     """复核用户选择、本机版本、锁定状态和 APT 来源，避免旧列表继续安装。"""
     choices = read_choices()
-    installed = installed_packages([u.target for u in items])
+    installed = installed_packages([u.target for u in items], fresh=True)
     for item in items:
         app = installed.get(item.target)
         release = item.external

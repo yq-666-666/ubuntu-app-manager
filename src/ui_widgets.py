@@ -2,16 +2,21 @@
 from __future__ import annotations
 
 import os
+from collections import OrderedDict
 from pathlib import Path
 
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, Gio, GLib, Gtk, Pango
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
 
 HERE = Path(__file__).resolve().parent
 ICON = "ubuntu-app-manager"
+_ICON_CACHE_MAX = 256
+_ICON_CACHE: OrderedDict[tuple[str, int, int], Gdk.Texture | None] = OrderedDict()
+_THEME_WATCHED: set[int] = set()
 
 
 def box(spacing=0, *, vertical=False, css=None):
@@ -46,20 +51,88 @@ def symbol(name: str, size=16):
     return widget
 
 
+def _display_scale() -> int:
+    display = Gdk.Display.get_default()
+    if display is None:
+        return 1
+    monitors = display.get_monitors()
+    scale = 1
+    for idx in range(monitors.get_n_items()):
+        monitor = monitors.get_item(idx)
+        if monitor is not None:
+            scale = max(scale, monitor.get_scale_factor())
+    return max(1, min(scale, 2))
+
+
+def _clear_icon_cache(*_):
+    _ICON_CACHE.clear()
+
+
+def _icon_theme():
+    display = Gdk.Display.get_default()
+    theme = Gtk.IconTheme.get_for_display(display)
+    key = hash(theme)
+    if key not in _THEME_WATCHED:
+        _THEME_WATCHED.add(key)
+        theme.connect("changed", _clear_icon_cache)
+    return theme
+
+
+def _scaled_texture(path: str, pixels: int) -> Gdk.Texture | None:
+    try:
+        mtime = os.stat(path).st_mtime_ns
+    except OSError:
+        return None
+    key = (path, pixels, mtime)
+    if key in _ICON_CACHE:
+        _ICON_CACHE.move_to_end(key)
+        return _ICON_CACHE[key]
+    try:
+        pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, pixels, pixels, True)
+        texture = Gdk.Texture.new_for_pixbuf(pixbuf)
+    except (GLib.Error, OSError):
+        texture = None
+    _ICON_CACHE[key] = texture
+    if len(_ICON_CACHE) > _ICON_CACHE_MAX:
+        _ICON_CACHE.popitem(last=False)
+    return texture
+
+
 def image_for(name: str, pixels: int):
     name = name or "application-x-executable"
     if name == ICON:
         name = str(HERE / (ICON + ".svg"))
-    if os.path.isabs(name):
-        icon = Gio.FileIcon.new(Gio.File.new_for_path(name)) if Path(name).is_file() else None
+    is_abs = os.path.isabs(name)
+    scale = _display_scale()
+    target = pixels * scale
+    image = None
+    if is_abs:
+        if os.path.isfile(name):
+            texture = _scaled_texture(name, target)
+            if texture is not None:
+                image = Gtk.Image.new_from_paintable(texture)
+            else:
+                image = Gtk.Image.new_from_gicon(Gio.FileIcon.new(Gio.File.new_for_path(name)))
     else:
-        theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
+        theme = _icon_theme()
         # has_icon 会忽略部分 /usr/share/pixmaps 下的程序图标。
-        found = theme.lookup_icon(name, None, pixels, 1, Gtk.TextDirection.LTR, Gtk.IconLookupFlags(0))
-        icon = Gio.ThemedIcon.new(name) if found.get_icon_name() != "image-missing" else None
-    image = Gtk.Image.new_from_gicon(icon) if icon else symbol("application-x-executable", pixels)
+        found = theme.lookup_icon(name, None, pixels, scale, Gtk.TextDirection.LTR, Gtk.IconLookupFlags(0))
+        icon_name = found.get_icon_name()
+        if icon_name != "image-missing":
+            if found.is_symbolic() or name.endswith("-symbolic"):
+                image = Gtk.Image.new_from_icon_name(icon_name or name)
+            else:
+                file = found.get_file()
+                path = file.get_path() if file else None
+                texture = _scaled_texture(path, target) if path and os.path.isfile(path) else None
+                if texture is not None:
+                    image = Gtk.Image.new_from_paintable(texture)
+                else:
+                    image = Gtk.Image.new_from_gicon(Gio.ThemedIcon.new(name))
+    if image is None:
+        image = symbol("application-x-executable", pixels)
     image.set_pixel_size(pixels)
-    if os.path.isabs(name) and Path(name).name != ICON + ".svg":
+    if is_abs and Path(name).name != ICON + ".svg":
         image.add_css_class("file-icon")
     return image
 

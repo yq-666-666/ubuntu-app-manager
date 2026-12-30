@@ -6,6 +6,7 @@ import re
 import signal
 import selectors
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from time import monotonic
 from collections import defaultdict, deque
 from dataclasses import dataclass, replace
@@ -97,39 +98,53 @@ def channel(target):
     return CHANNELS[_channel_key(target)]
 
 
+def _check_channel(source, scope, name, group):
+    try:
+        if source == "apt":
+            candidates, local = check_apt(group)
+        elif source == "snap":
+            candidates, local = check_snap(group), []
+        elif source == "cli":
+            candidates, local = cli_npm.check_updates(tuple(group)), []
+        else:
+            candidates, local = check_flatpak(group, scope), []
+        seen = {u.target for u in candidates}
+        if not seen.issubset(group) or len(seen) != len(candidates):
+            raise OSError("返回的应用与本机目录不一致")
+    except OSError as exc:
+        return name, (), (), f"{name}　{exc}"
+    return name, candidates, local, ""
+
+
 def check_updates(targets) -> Report:
-    items, local, checked, errors = [], [], [], []
+    active = []
     for (source, scope), name in CHANNELS.items():
         group = sorted({t for t in targets if _channel_key(t) == (source, scope)})
-        if not group:
-            continue
-        try:
-            if source == "apt":
-                candidates, local = check_apt(group)
-            elif source == "snap":
-                candidates = check_snap(group)
-            elif source == "cli":
-                candidates = cli_npm.check_updates(tuple(group))
-            else:
-                candidates = check_flatpak(group, scope)
-            seen = {u.target for u in candidates}
-            if not seen.issubset(group) or len(seen) != len(candidates):
-                raise OSError("返回的应用与本机目录不一致")
-        except OSError as exc:
-            errors.append(f"{name}　{exc}")
+        if group:
+            active.append((source, scope, name, group))
+    if len(active) > 1:
+        with ThreadPoolExecutor(max_workers=len(active)) as pool:
+            outcomes = list(pool.map(lambda args: _check_channel(*args), active))
+    else:
+        outcomes = [_check_channel(*args) for args in active]
+    items, local, checked, errors = [], [], [], []
+    for name, candidates, local_group, error in outcomes:
+        if error:
+            errors.append(error)
         else:
             items.extend(candidates)
+            local.extend(local_group)
             checked.append(name)
     return Report(tuple(items), tuple(local), tuple(checked), tuple(errors),
                   pending=pending_configurations() if "APT" in checked else ())
 
 
-def check_releases(report, progress, stop) -> Report:
+def check_releases(report, progress, stop, *, on_status=None) -> Report:
     """仅在进入更新页时联网查询。某一渠道失败时保留其他渠道的结果。"""
     if not report.local:
         return report
     try:
-        sources = release_updates.scan(report.local, progress, stop)
+        sources = release_updates.scan(report.local, progress, stop, on_status=on_status)
     except OSError as exc:
         return replace(report, errors=report.errors + (f"独立更新　{exc}",))
     resolved = {s.target for s in sources if s.state in ("update", "current", "ahead", "disabled")}

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 
 import gi
@@ -208,17 +209,67 @@ def show_desktop_status(button, entry, version, error, missing=None, stale=False
         accessible(button, error or f"将 {entry.name} 放到桌面")
 
 
-class AppRow(Gtk.ListBoxRow):
-    def __init__(self, owner, entry: AppEntry):
-        super().__init__(selectable=False, activatable=False, focusable=False)
-        self.entry = entry
-        self.version: FileVersion | None = None
-        self.error = ""
-        path = entry.desktop_path or entry.appimage_path or (entry.cli and entry.cli.path)
+@dataclass
+class AppState:
+    entry: AppEntry
+    modified: int
+    missing: str | None
+    stale: bool
+    broken_web: bool
+    can_uninstall: bool
+    version: FileVersion | None = None
+    error: str = ""
+
+    def sync_shortcut(self, index: DesktopIndex):
+        if self.entry.cli:
+            self.version, self.error = None, ""
+            return
         try:
-            self.modified = path.stat().st_mtime_ns if path else 0
-        except OSError:
-            self.modified = 0
+            self.version, self.error = index.lookup(self.entry), ""
+        except ERRORS as exc:
+            self.version, self.error = None, str(exc)
+
+
+def _build_state(entry: AppEntry) -> AppState:
+    path = entry.desktop_path or entry.appimage_path or (entry.cli and entry.cli.path)
+    try:
+        modified = path.stat().st_mtime_ns if path else 0
+    except OSError:
+        modified = 0
+    missing = missing_program(entry)
+    stale = bool(entry.web_app and web_resources_missing(entry.web_app))
+    broken_web = bool(entry.web_app and (missing or stale))
+    can_uninstall = bool(
+        entry.web_app or entry.appimage_path or appimage_selection_target(entry)
+        or local_app_candidate(entry)
+    )
+    return AppState(entry, modified, missing, stale, broken_web, can_uninstall)
+
+
+class _LazyWidgets(dict):
+    """只为当前可见视图创建控件；直接按 ID 索引（如交互测试）时才即时补建单项。"""
+
+    def __init__(self, states: dict[str, AppState], factory):
+        super().__init__()
+        self._states = states
+        self._factory = factory
+
+    def __contains__(self, key):
+        return key in self._states
+
+    def __getitem__(self, key):
+        if dict.__contains__(self, key):
+            return dict.__getitem__(self, key)
+        if key in self._states:
+            return self._factory(self._states[key])
+        raise KeyError(key)
+
+
+class AppRow(Gtk.ListBoxRow):
+    def __init__(self, owner, state: AppState):
+        super().__init__(selectable=False, activatable=False, focusable=False)
+        self.state = state
+        entry = self.entry = state.entry
         self.check, self.star, self.shortcut_button, self.more = row_controls(owner, entry)
         content = box(10, css="app-row")
         content.append(self.check)
@@ -227,31 +278,28 @@ class AppRow(Gtk.ListBoxRow):
         text = box(3, vertical=True)
         text.set_valign(Gtk.Align.CENTER)
         text.append(label(entry.name, "app-name", expand=True, truncate=True))
-        self.missing = missing_program(entry)
-        self.stale = bool(entry.web_app and web_resources_missing(entry.web_app))
-        description = f"缺少启动程序 · {self.missing}" if self.missing else subtitle(entry)
-        if self.stale:
+        description = f"缺少启动程序 · {state.missing}" if state.missing else subtitle(entry)
+        if state.stale:
             description = f"{subtitle(entry)} · 可能是残留入口"
-        elif entry.web_app and self.missing:
+        elif entry.web_app and state.missing:
             description = f"{subtitle(entry)} · 缺少启动程序"
-        text.append(label(description, "warning" if self.missing or self.stale else "app-caption",
+        text.append(label(description, "warning" if state.missing or state.stale else "app-caption",
                           expand=True, truncate=True))
         identity.append(text)
         identity.set_hexpand(True)
-        detail = description if entry.web_app or self.missing else entry.comment or description
-        if self.missing and entry.web_app:
-            detail += "\n" + self.missing
+        detail = description if entry.web_app or state.missing else entry.comment or description
+        if state.missing and entry.web_app:
+            detail += "\n" + state.missing
         identity.set_tooltip_text(entry.name + "\n" + detail)
         content.append(identity)
         self.source = label(entry.source_label, "source", align=0.0)
         content.append(self.source)
         content.append(self.shortcut_button)
-        self.broken_web = bool(entry.web_app and (self.missing or self.stale))
         if entry.cli and entry.cli.target:
             action, callback = "查看更新", owner._show_updates_for
         elif entry.cli and entry.cli.update_command:
             action, callback = "更新…", owner.update_cli
-        elif self.broken_web or entry.cli:
+        elif state.broken_web or entry.cli:
             action, callback = "详情", owner._details
         else:
             action, callback = "打开", owner.launch
@@ -259,24 +307,44 @@ class AppRow(Gtk.ListBoxRow):
                                          tooltip=f"{action} {entry.name}")
         content.append(self.open_button)
         self.uninstall_button = None
-        if (entry.web_app or entry.appimage_path or appimage_selection_target(entry)
-                or local_app_candidate(entry)):
-            self.uninstall_button = uninstall_action(owner, entry, self.stale)
+        if state.can_uninstall:
+            self.uninstall_button = uninstall_action(owner, entry, state.stale)
             content.append(self.uninstall_button)
         content.append(self.star)
         content.append(self.more)
         self.set_child(content)
 
-    def sync_shortcut(self, index: DesktopIndex):
-        if self.entry.cli:
-            show_desktop_status(self.shortcut_button, self.entry, None, "")
-            return
-        try:
-            version, error = index.lookup(self.entry), ""
-        except ERRORS as exc:
-            version, error = None, str(exc)
-        self.version, self.error = version, error
-        show_desktop_status(self.shortcut_button, self.entry, version, error, self.missing, self.stale)
+    @property
+    def version(self):
+        return self.state.version
+
+    @property
+    def error(self):
+        return self.state.error
+
+    @property
+    def missing(self):
+        return self.state.missing
+
+    @property
+    def stale(self):
+        return self.state.stale
+
+    @property
+    def broken_web(self):
+        return self.state.broken_web
+
+    @property
+    def modified(self):
+        return self.state.modified
+
+    def sync_shortcut(self, index: DesktopIndex | None = None):
+        if index is not None:
+            self.state.sync_shortcut(index)
+        show_desktop_status(
+            self.shortcut_button, self.entry, self.state.version, self.state.error,
+            self.state.missing, self.state.stale,
+        )
 
 
 def uninstall_action(owner, entry, stale):
@@ -287,16 +355,16 @@ def uninstall_action(owner, entry, stale):
 
 
 class AppTile(Gtk.FlowBoxChild):
-    def __init__(self, owner, entry: AppEntry):
+    def __init__(self, owner, state: AppState):
         super().__init__(focusable=False)
-        self.entry = entry
+        self.state = state
+        entry = self.entry = state.entry
         self.check, self.star, self.shortcut_button, self.more = row_controls(owner, entry)
         card = box(4, vertical=True, css="app-tile")
         bar = box(2)
         bar.append(self.check)
-        row = owner.rows[entry.desktop_id]
-        if row.uninstall_button:
-            bar.append(uninstall_action(owner, entry, row.stale))
+        if state.can_uninstall:
+            bar.append(uninstall_action(owner, entry, state.stale))
         bar.append(box())
         bar.get_last_child().set_hexpand(True)
         bar.append(self.star)
@@ -309,10 +377,10 @@ class AppTile(Gtk.FlowBoxChild):
         text = f"{entry.name} · {subtitle(entry)}" if entry.web_app else entry.name
         name = label(entry.name, "app-name", expand=True, truncate=True, align=0.5)
         name.set_max_width_chars(16)
-        if row.stale:
+        if state.stale:
             name.add_css_class("warning")
             accessible(launch, f"{text} 可能是残留入口，查看清理选项")
-        elif row.missing:
+        elif state.missing:
             name.add_css_class("warning")
             accessible(launch, f"{text} 缺少启动程序" + ("，查看卸载选项" if entry.web_app else ""))
         elif entry.web_app:
@@ -336,12 +404,19 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         self.set_icon_name(ICON)
         self.add_css_class("manager")
         self.apps: list[AppEntry] = []
-        self.rows: dict[str, AppRow] = {}
-        self.tiles: dict[str, AppTile] = {}
+        self.states: dict[str, AppState] = {}
+        self.rows: dict[str, AppRow] = _LazyWidgets(self.states, self._ensure_row)
+        self.tiles: dict[str, AppTile] = _LazyWidgets(self.states, self._ensure_tile)
         self.selected_ids: set[str] = set()
         self.favorites = load_favorites()
         self.view = "personal"
         self.grid_mode, self.sort_index = load_view()
+        self._progressive = async_load
+        self._row_layout = (True, False, False)
+        self._render_idle = 0
+        self._render_queue: list[AppState] = []
+        self._render_grid = False
+        self._deb_watch_idle = 0
         self.shown: list[AppEntry] = []
         self.ranks = {}
         self.updating = False
@@ -373,7 +448,13 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         self.connect("notify::default-width", self._on_width)
         self.refresh(background=async_load)
         if async_load:
+            self._deb_watch_idle = GLib.idle_add(self._start_deb_watch)
+
+    def _start_deb_watch(self):
+        self._deb_watch_idle = 0
+        if not self.disposed:
             self.debs.watch()
+        return GLib.SOURCE_REMOVE
 
     def _install_css(self):
         display = self.get_display()
@@ -709,16 +790,21 @@ class AppManagerWindow(Gtk.ApplicationWindow):
             self.column_name.set_text("工具名称")
         self.source_header.set_visible(show_source and not self.grid_mode)
         self.operation_header.set_size_request(202 if show_uninstall else -1, -1)
+        self._row_layout = (show_source, commands_only, show_uninstall)
         for row in self.rows.values():
-            row.source.set_visible(show_source)
-            if tool := row.entry.cli:
-                row.identity.set_margin_start(0 if commands_only else 33)
-                method = "npm" if tool.target else "自带更新器" if tool.update_command else "仅查看"
-                row.source.set_text(method if commands_only else row.entry.source_label)
-                row.source.set_tooltip_text(tool.note)
-            if row.uninstall_button:
-                row.open_button.set_visible(show_uninstall or not row.broken_web)
-                row.uninstall_button.set_visible(show_uninstall or row.broken_web)
+            self._apply_row_layout(row)
+
+    def _apply_row_layout(self, row: AppRow):
+        show_source, commands_only, show_uninstall = self._row_layout
+        row.source.set_visible(show_source)
+        if tool := row.entry.cli:
+            row.identity.set_margin_start(0 if commands_only else 33)
+            method = "npm" if tool.target else "自带更新器" if tool.update_command else "仅查看"
+            row.source.set_text(method if commands_only else row.entry.source_label)
+            row.source.set_tooltip_text(tool.note)
+        if row.uninstall_button:
+            row.open_button.set_visible(show_uninstall or not row.broken_web)
+            row.uninstall_button.set_visible(show_uninstall or row.broken_web)
 
     def _focus_search(self):
         self.search.grab_focus()
@@ -777,7 +863,7 @@ class AppManagerWindow(Gtk.ApplicationWindow):
 
     def _refresh_current(self):
         if self.view == "updates":
-            self.updates.check()
+            self.updates.check(force=True)
         elif self.view == "deb":
             self.debs.scan()
         else:
@@ -816,8 +902,6 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         self.grid_mode = enabled
         self._save_layout()
         (self.grid_button if enabled else self.list_button).set_active(True)
-        if enabled and not self.tiles:
-            self._make_tiles()
         self._filter(reset_scroll=True)
 
     def _save_layout(self):
@@ -826,14 +910,102 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         except OSError:
             self._toast("本次已切换，无法保存视图偏好", error=True)
 
-    def _make_tiles(self):
-        for entry in self.apps:
-            tile = AppTile(self, entry)
-            row = self.rows[entry.desktop_id]
-            show_desktop_status(tile.shortcut_button, entry, row.version, row.error, row.missing, row.stale)
-            show_favorite(tile.star, entry, entry.desktop_id in self.favorites)
-            self.tiles[entry.desktop_id] = tile
-            self.grid.insert(tile, -1)
+    def _clear_container(self, container, table):
+        while (child := container.get_first_child()) is not None:
+            container.remove(child)
+        table.clear()
+
+    def _cancel_render(self):
+        if self._render_idle:
+            GLib.source_remove(self._render_idle)
+            self._render_idle = 0
+        self._render_queue.clear()
+
+    def _sync_widget_common(self, widget, state: AppState):
+        key = state.entry.desktop_id
+        show_desktop_status(
+            widget.shortcut_button, state.entry, state.version, state.error,
+            state.missing, state.stale,
+        )
+        show_favorite(widget.star, state.entry, key in self.favorites)
+        prev = self.updating
+        self.updating = True
+        try:
+            widget.check.set_active(key in self.selected_ids)
+        finally:
+            self.updating = prev
+        widget.set_visible(key in self.ranks)
+        widget.set_sensitive(not self._removal_pending(key))
+
+    def _ensure_row(self, state: AppState) -> AppRow:
+        key = state.entry.desktop_id
+        if existing := self.rows.get(key):
+            return existing
+        row = AppRow(self, state)
+        self._sync_widget_common(row, state)
+        self._apply_row_layout(row)
+        self.rows[key] = row
+        self.list_box.append(row)
+        return row
+
+    def _ensure_tile(self, state: AppState) -> AppTile:
+        key = state.entry.desktop_id
+        if existing := self.tiles.get(key):
+            return existing
+        tile = AppTile(self, state)
+        self._sync_widget_common(tile, state)
+        self.tiles[key] = tile
+        self.grid.insert(tile, -1)
+        return tile
+
+    def _render_active(self):
+        self._cancel_render()
+        if self._progressive:
+            if self.grid_mode and self.rows:
+                self._clear_container(self.list_box, self.rows)
+            elif not self.grid_mode and self.tiles:
+                self._clear_container(self.grid, self.tiles)
+        table = self.tiles if self.grid_mode else self.rows
+        container = self.grid if self.grid_mode else self.list_box
+        builder = self._ensure_tile if self.grid_mode else self._ensure_row
+        if self._progressive and len(table) > len(self.shown) + 40:
+            stale = [key for key in table if key not in self.ranks]
+            for key in stale:
+                container.remove(table.pop(key))
+        missing = [self.states[e.desktop_id] for e in self.shown if table.get(e.desktop_id) is None]
+        if not missing:
+            return
+        if not self._progressive:
+            for state in missing:
+                builder(state)
+            return
+        # 优先同步渲染首屏及缓冲区，剩余条目分批空闲挂载，消除主线程卡顿。
+        initial = 24
+        for state in missing[:initial]:
+            builder(state)
+        if len(missing) > initial:
+            self._render_queue = missing[initial:]
+            self._render_grid = self.grid_mode
+            self._render_idle = GLib.idle_add(self._render_batch)
+
+    def _render_batch(self):
+        if self.disposed or not self._render_queue or self._render_grid != self.grid_mode:
+            self._render_idle = 0
+            self._render_queue.clear()
+            return GLib.SOURCE_REMOVE
+        builder = self._ensure_tile if self.grid_mode else self._ensure_row
+        container = self.grid if self.grid_mode else self.list_box
+        batch = self._render_queue[:16]
+        del self._render_queue[:16]
+        for state in batch:
+            key = state.entry.desktop_id
+            if key in self.ranks and self.states.get(key) is state:
+                builder(state)
+        container.invalidate_sort()
+        if not self._render_queue:
+            self._render_idle = 0
+            return GLib.SOURCE_REMOVE
+        return GLib.SOURCE_CONTINUE
 
     def _compare(self, left, right, *_):
         return self.ranks.get(left.entry.desktop_id, 0) - self.ranks.get(right.entry.desktop_id, 0)
@@ -916,9 +1088,12 @@ class AppManagerWindow(Gtk.ApplicationWindow):
             self.desktop_monitor.cancel()
         for monitor in self.catalog_monitors:
             monitor.cancel()
-        for source in (self._desktop_watch, self._refresh_watch, self._toast_watch):
+        for source in (self._desktop_watch, self._refresh_watch, self._toast_watch,
+                       self._render_idle, self._deb_watch_idle):
             if source:
                 GLib.source_remove(source)
+        self._render_idle = self._deb_watch_idle = 0
+        self._render_queue.clear()
         self.theme.disconnect(self._theme_signal)
         self.theme.disconnect(self._dark_signal)
         Gtk.StyleContext.remove_provider_for_display(self.get_display(), self.css)
@@ -960,12 +1135,17 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         self.refresh_button.set_child(Gtk.Spinner(spinning=True))
         if not self.apps and self.view != "deb":
             self.pages.set_visible_child_name("loading")
-        if background:
-            self._background(discover_apps, self._finish_refresh)
-        else:
-            self._finish_refresh(discover_apps(), None)
+        def scan():
+            apps = discover_apps()
+            states = {entry.desktop_id: _build_state(entry) for entry in apps}
+            return apps, states
 
-    def _finish_refresh(self, apps, error):
+        if background:
+            self._background(scan, self._finish_refresh)
+        else:
+            self._finish_refresh(scan(), None)
+
+    def _finish_refresh(self, result, error):
         self.menus.close()
         self.scanning = False
         self.refresh_button.set_sensitive(True)
@@ -975,6 +1155,8 @@ class AppManagerWindow(Gtk.ApplicationWindow):
             self._filter()
             self._toast(f"扫描失败，{error}", error=True)
         else:
+            apps, states = result
+            self._cancel_render()
             self.apps = apps
             self.category_choices = load_categories()
             for entry in apps:
@@ -982,19 +1164,11 @@ class AppManagerWindow(Gtk.ApplicationWindow):
             self.updates.catalog_changed(apps)
             self.debs.catalog_changed(apps)
             self.selected_ids.intersection_update(e.desktop_id for e in apps if not e.cli)
-            for container in (self.list_box, self.grid):
-                while (child := container.get_first_child()) is not None:
-                    container.remove(child)
-            self.rows.clear()
-            self.tiles.clear()
-            for entry in apps:
-                row = AppRow(self, entry)
-                self.rows[entry.desktop_id] = row
-                show_favorite(row.star, entry, entry.desktop_id in self.favorites)
-                self.list_box.append(row)
+            self._clear_container(self.list_box, self.rows)
+            self._clear_container(self.grid, self.tiles)
+            self.states.clear()
+            self.states.update(states)
             self._read_desktop()
-            if self.grid_mode:
-                self._make_tiles()
             if self.view in SOURCES and self.view != "web" and not any(e.source == self.view for e in apps):
                 self.view = "all"
                 self.nav_buttons["all"].set_active(True)
@@ -1009,13 +1183,16 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         except OSError as exc:
             self._toast(f"无法读取桌面目录，{exc}", error=True)
             return
-        for key, row in self.rows.items():
-            row.sync_shortcut(index)
+        for key, state in self.states.items():
+            state.sync_shortcut(index)
+            if row := self.rows.get(key):
+                row.sync_shortcut()
             if tile := self.tiles.get(key):
-                show_desktop_status(tile.shortcut_button, row.entry, row.version, row.error, row.missing, row.stale)
+                show_desktop_status(tile.shortcut_button, state.entry, state.version,
+                                    state.error, state.missing, state.stale)
 
     def _matches_view(self, entry):
-        row = self.rows[entry.desktop_id]
+        state = self.states[entry.desktop_id]
         if self.view == "all":
             return True
         if self.view in ("personal", "system", "cli"):
@@ -1023,19 +1200,19 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         if self.view == "starred":
             return entry.desktop_id in self.favorites
         if self.view == "desktop":
-            return row.version is not None
+            return state.version is not None
         if self.view == "missing":
-            return not entry.cli and row.version is None and not row.error
+            return not entry.cli and state.version is None and not state.error
         return entry.source == self.view
 
     def _counts(self):
         counts = Counter(entry.source for entry in self.apps)
         counts.update(entry.category for entry in self.apps if entry.category != "cli")
         counts["all"] = len(self.apps)
-        counts["starred"] = len(self.favorites.intersection(self.rows))
-        counts["desktop"] = sum(row.version is not None for row in self.rows.values())
-        counts["missing"] = sum(not row.entry.cli and row.version is None and not row.error
-                                for row in self.rows.values())
+        counts["starred"] = len(self.favorites.intersection(self.states))
+        counts["desktop"] = sum(state.version is not None for state in self.states.values())
+        counts["missing"] = sum(not state.entry.cli and state.version is None and not state.error
+                                for state in self.states.values())
         for key, count in self.nav_counts.items():
             if key == "deb":
                 self.debs.update_badge()
@@ -1064,6 +1241,7 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         refresh = {"updates": "重新检查应用更新", "deb": "刷新安装包列表"}
         accessible(self.refresh_button, refresh.get(self.view, "刷新应用列表") + "  F5")
         if panel is not None:
+            self._cancel_render()
             self.shown, self.ranks = [], {}
             self.heading.set_text(SECTIONS[self.view][0])
             self.column_bar.set_visible(False)
@@ -1075,7 +1253,7 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         self.count.set_visible(True)
         shown = [entry for entry in self.apps if self._matches_view(entry) and entry.matches(text)]
         if self.sort_index == 2:
-            shown.sort(key=lambda e: -self.rows[e.desktop_id].modified)
+            shown.sort(key=lambda e: -self.states[e.desktop_id].modified)
         else:
             shown.sort(key=lambda e: (e.name.casefold(), e.desktop_id), reverse=self.sort_index == 1)
         if text:
@@ -1084,15 +1262,6 @@ class AppManagerWindow(Gtk.ApplicationWindow):
             shown.sort(key=lambda e: (e.name.casefold() != term, not e.name.casefold().startswith(term)))
         self.shown = shown
         self.ranks = {entry.desktop_id: position for position, entry in enumerate(shown)}
-        for key, row in self.rows.items():
-            row.set_visible(key in self.ranks)
-            row.set_sensitive(not self._removal_pending(key))
-            if tile := self.tiles.get(key):
-                tile.set_visible(key in self.ranks)
-                tile.set_sensitive(not self._removal_pending(key))
-        self.list_box.invalidate_sort()
-        if self.tiles:
-            self.grid.invalidate_sort()
         current = SECTIONS.get(self.view) or SOURCES[self.view]
         self.heading.set_text(current[0] if not text else "搜索结果")
         self.count.set_text(str(len(shown)))
@@ -1101,6 +1270,15 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         self.desktop_header.set_visible(not self.grid_mode)
         self.operation_header.set_visible(not self.grid_mode)
         self._update_layout()
+        self._render_active()
+        for table in (self.rows, self.tiles):
+            for key, widget in table.items():
+                widget.set_visible(key in self.ranks)
+                widget.set_sensitive(not self._removal_pending(key))
+        if self.rows:
+            self.list_box.invalidate_sort()
+        if self.tiles:
+            self.grid.invalidate_sort()
         if not shown:
             self._show_empty(text, current[0])
         else:
@@ -1195,7 +1373,7 @@ class AppManagerWindow(Gtk.ApplicationWindow):
             self.select_all.set_active(not self.select_all.get_active())
 
     def _selectable(self):
-        return {key for key in self.ranks if not self.rows[key].entry.cli and not self._removal_pending(key)}
+        return {key for key in self.ranks if not self.states[key].entry.cli and not self._removal_pending(key)}
 
     def _on_select_all(self, button):
         if self.updating:
@@ -1228,24 +1406,24 @@ class AppManagerWindow(Gtk.ApplicationWindow):
 
     def _targets(self, *, remove):
         return [
-            (entry, row.version)
+            (entry, state.version)
             for entry in self.apps if not entry.cli and entry.desktop_id in self.selected_ids
             if not self._removal_pending(entry.desktop_id)
-            if not (row := self.rows[entry.desktop_id]).error
-            and (row.version is not None) == remove
-            and (remove or not row.broken_web)
+            if not (state := self.states[entry.desktop_id]).error
+            and (state.version is not None) == remove
+            and (remove or not state.broken_web)
         ]
 
     def toggle_shortcut(self, entry):
         if entry.cli or self._removal_pending(entry.desktop_id):
             return
-        row = self.rows[entry.desktop_id]
-        if row.error:
-            self._toast(row.error, error=True)
-        elif row.broken_web and not row.version:
+        state = self.states[entry.desktop_id]
+        if state.error:
+            self._toast(state.error, error=True)
+        elif state.broken_web and not state.version:
             self._confirm_web_cleanup(entry)
         else:
-            self._prepare_shortcuts([(entry, row.version)])
+            self._prepare_shortcuts([(entry, state.version)])
 
     def bulk_shortcut(self):
         self._bulk(remove=False)
@@ -1520,8 +1698,8 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         return items
 
     def _set_category(self, entry, category):
-        row = self.rows.get(entry.desktop_id)
-        if entry.cli or not row or row.entry is not entry:
+        state = self.states.get(entry.desktop_id)
+        if entry.cli or not state or state.entry is not entry:
             return
         choices = self.category_choices.copy()
         if category is None:
@@ -1635,7 +1813,7 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         head.append(app_icon(entry, 52))
         head.append(label(entry.name, "title", expand=True, truncate=True))
         area.append(head)
-        row = self.rows[entry.desktop_id]
+        row = self.states[entry.desktop_id]
         if tool := entry.cli:
             details = [
                 ("命令", tool.command),

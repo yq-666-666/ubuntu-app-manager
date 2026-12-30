@@ -1,6 +1,7 @@
 """应用更新页面，耗时的检查、预演和安装均在线程中执行。"""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from pathlib import Path
 import tempfile
@@ -172,6 +173,7 @@ class UpdatePanel(Gtk.Box):
         self.focus_target = None
         self._checked_cli = None
         self._local_count = None
+        self._cached_apt = None
         self._syncing = False
         self._checked_at = 0
         self._index = ""
@@ -201,6 +203,7 @@ class UpdatePanel(Gtk.Box):
         self.append(self.columns)
         self.list_box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         self.list_box.add_css_class("app-list")
+        self.list_box.set_sort_func(self._compare)
         self.scroller = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.scroller.set_child(self.list_box)
         self.append(self.scroller)
@@ -271,6 +274,7 @@ class UpdatePanel(Gtk.Box):
         self._checked_cli = None
         self.report = None
         self._local_count = None
+        self._cached_apt = None
         self.selected.clear()
         self._rebuild()
         if self.owner.view == "updates":
@@ -282,6 +286,7 @@ class UpdatePanel(Gtk.Box):
                 def cached(report, error):
                     if not error and not report.errors and self.groups is groups and not self.report:
                         self._local_count = sum(not item.blocked for item in report.items)
+                        self._cached_apt = (groups, report, monotonic())
                         self.update_badge()
 
                 self.owner._background(lambda: updates.check_updates(targets), cached)
@@ -400,22 +405,47 @@ class UpdatePanel(Gtk.Box):
     def _cli_focus(self):
         return self.focus_target if self.focus_target and self.focus_target.source == "cli" else None
 
-    def check(self, *, result=None):
+    def _sort_key(self, item):
+        return (bool(item.blocked), self.groups[item.target][0].name.casefold(), item.target)
+
+    def _compare(self, left, right, *_):
+        a = self._sort_key(left.item)
+        b = self._sort_key(right.item)
+        return -1 if a < b else (1 if a > b else 0)
+
+    def _upsert_item(self, item):
+        if item.target not in self.groups:
+            return
+        existing = self.rows.get(item.target)
+        if existing is not None:
+            if existing.item == item:
+                return
+            self.list_box.remove(existing)
+        row = UpdateRow(self, item)
+        self.rows[item.target] = row
+        self.list_box.append(row)
+        self.list_box.invalidate_sort()
+        self.filter(self.query)
+
+    def check(self, *, result=None, force=False):
         if self.stage:
             return
         groups = self.groups
         focus = self._cli_focus
         targets = (focus,) if focus else tuple(groups)
+        warm_apt = None
+        if not force and not result and not focus and self._cached_apt is not None:
+            cached_groups, cached_report, cached_at = self._cached_apt
+            if cached_groups is groups and monotonic() - cached_at < 120:
+                warm_apt = cached_report
+        self._cached_apt = None
         self._stop = stop = threading.Event()
-        self._stage("check")
-        self._display(f"正在检查 npm 全局包  ·  {focus.package}" if focus else "正在检查应用更新…")
-        self.filter(self.query)
 
         def checked(report, error):
             self._stage("")
             if groups is not self.groups or (focus and focus != self._cli_focus):
                 if self.owner.view == "updates" or result:
-                    self.check(result=result)
+                    self.check(result=result, force=True)
                 return
             self.report = report if not error else updates.Report(errors=(str(error) or type(error).__name__,))
             self._checked_cli = focus
@@ -435,6 +465,65 @@ class UpdatePanel(Gtk.Box):
                 self._display(f"正在检查独立更新渠道　{done}/{total}", percent=int(100 * done / total))
             return GLib.SOURCE_REMOVE
 
+        def stream_item(item):
+            if (not self.owner.disposed and self._stop is stop
+                    and self.stage in ("check", "channels") and self.groups is groups):
+                self._upsert_item(item)
+            return GLib.SOURCE_REMOVE
+
+        def on_status(status):
+            if status.update is not None:
+                GLib.idle_add(stream_item, status.update)
+
+        if warm_apt is not None:
+            self.report = warm_apt
+            other_targets = tuple(t for t in targets if t.source != "apt")
+            if not warm_apt.local and not other_targets:
+                checked(warm_apt, None)
+                return
+            self._stage("channels" if warm_apt.local else "check")
+            self._rebuild()
+            if warm_apt.local:
+                show_progress(0, len(warm_apt.local))
+            else:
+                self._display("正在检查商店和命令行工具更新…")
+            progress = lambda done, total: GLib.idle_add(show_progress, done, total)
+
+            def run_parallel():
+                def run_other():
+                    other = updates.check_updates(other_targets)
+                    for item in other.items:
+                        GLib.idle_add(stream_item, item)
+                    return other
+
+                if warm_apt.local and other_targets:
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        rel_future = pool.submit(updates.check_releases, warm_apt, progress, stop, on_status=on_status)
+                        other_future = pool.submit(run_other)
+                        apt_rel = rel_future.result()
+                        other = other_future.result()
+                elif warm_apt.local:
+                    apt_rel = updates.check_releases(warm_apt, progress, stop, on_status=on_status)
+                    other = updates.Report()
+                else:
+                    apt_rel = warm_apt
+                    other = run_other()
+                return updates.Report(
+                    items=apt_rel.items + other.items,
+                    local=apt_rel.local,
+                    checked=apt_rel.checked + other.checked,
+                    errors=apt_rel.errors + other.errors,
+                    sources=apt_rel.sources,
+                    pending=apt_rel.pending,
+                )
+
+            self.owner._background(run_parallel, checked)
+            return
+
+        self._stage("check")
+        self._display(f"正在检查 npm 全局包  ·  {focus.package}" if focus else "正在检查应用更新…")
+        self.filter(self.query)
+
         def baseline(report, error):
             if error or not report.local or self.groups is not groups:
                 checked(report, error)
@@ -444,21 +533,26 @@ class UpdatePanel(Gtk.Box):
             self._rebuild()
             show_progress(0, len(report.local))
             progress = lambda done, total: GLib.idle_add(show_progress, done, total)
-            self.owner._background(lambda: updates.check_releases(report, progress, stop), checked)
+            self.owner._background(
+                lambda: updates.check_releases(report, progress, stop, on_status=on_status), checked
+            )
 
         self.owner._background(lambda: updates.check_updates(targets), baseline)
 
     def _rebuild(self):
-        while (row := self.list_box.get_first_child()) is not None:
-            self.list_box.remove(row)
-        self.rows.clear()
+        desired = {}
         if self.report:
-            items = sorted(self.report.items, key=lambda u: (bool(u.blocked),
-                           self.groups[u.target][0].name.casefold(), u.target))
-            for item in items:
+            for item in sorted(self.report.items, key=self._sort_key):
+                desired[item.target] = item
+        for target in list(self.rows):
+            if target not in desired or self.rows[target].item != desired[target]:
+                self.list_box.remove(self.rows.pop(target))
+        for target, item in desired.items():
+            if target not in self.rows:
                 row = UpdateRow(self, item)
-                self.rows[item.target] = row
+                self.rows[target] = row
                 self.list_box.append(row)
+        self.list_box.invalidate_sort()
         self.update_badge()
         self.filter(self.query)
 

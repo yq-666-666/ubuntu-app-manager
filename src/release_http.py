@@ -18,6 +18,17 @@ MAX_DEB = 2 * 1024 ** 3
 MAX_INDEX = 3 * 1024 ** 2
 _HOSTNAME = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 _FAKE_DNS = ipaddress.ip_network("198.18.0.0/15")
+_SSL_LOCK = threading.Lock()
+_SSL_CONTEXT: ssl.SSLContext | None = None
+
+
+def _default_ssl_context() -> ssl.SSLContext:
+    global _SSL_CONTEXT
+    if _SSL_CONTEXT is None:
+        with _SSL_LOCK:
+            if _SSL_CONTEXT is None:
+                _SSL_CONTEXT = ssl.create_default_context()
+    return _SSL_CONTEXT
 
 
 class Stopped(OSError):
@@ -78,7 +89,7 @@ class Client:
     def __init__(self, stop=None, *, timeout=24):
         self.stop = stop or threading.Event()
         self.deadline = time.monotonic() + timeout
-        self.context = ssl.create_default_context()
+        self.context = _default_ssl_context()
 
     def check(self):
         if self.stop.is_set():

@@ -468,11 +468,23 @@ def _appimage_entry(path: Path) -> AppEntry:
     )
 
 
-def _initial_debs() -> set[str] | None:
+_INITIAL_DEBS_CACHE: tuple[tuple[str, int, int], frozenset[str]] | None = None
+
+
+def _initial_debs() -> set[str] | frozenset[str] | None:
     """Ubuntu 安装器保存的 dpkg 初始状态。手动安装标记也常用于预装软件。"""
+    global _INITIAL_DEBS_CACHE
     for name, opener in (("initial-status.gz", gzip.open), ("initial-status", open)):
+        path = _INSTALLER / name
         try:
-            with opener(_INSTALLER / name, "rb") as stream:
+            info = path.stat()
+        except OSError:
+            continue
+        stamp = (str(path), info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
+        if info.st_size >= 4096 and _INITIAL_DEBS_CACHE and _INITIAL_DEBS_CACHE[0] == stamp:
+            return _INITIAL_DEBS_CACHE[1]
+        try:
+            with opener(path, "rb") as stream:
                 data = stream.read(32 * 1024 * 1024 + 1)
         except (OSError, EOFError, zlib.error):
             continue
@@ -484,7 +496,10 @@ def _initial_debs() -> set[str] | None:
             if package and re.search(rb"(?m)^Status: (?:install|hold) ok installed$", record):
                 packages.add(package[1].decode("ascii"))
         if packages:
-            return packages
+            frozen = frozenset(packages)
+            if info.st_size >= 4096:
+                _INITIAL_DEBS_CACHE = (stamp, frozen)
+            return frozen
     return None
 
 

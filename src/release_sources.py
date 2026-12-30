@@ -13,7 +13,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from gi.repository import GLib
 
-from apt_updates import _PACKAGE, _cache
+from apt_updates import _PACKAGE, installed_local_records
 from release_http import host
 from update_model import UpdateTarget
 
@@ -150,24 +150,11 @@ def custom_source(value, track="stable"):
     return Source("page", value, track, manual=True)
 
 
-def installed_packages(targets):
-    packages = {}
-    with _cache() as (cache, api):
-        for t in targets:
-            if (t.source != "apt" or t.scope or not _PACKAGE.fullmatch(t.package)
-                    or t.package not in cache):
-                continue
-            pkg = cache[t.package]
-            if not pkg.installed or pkg._pkg.current_state != api.CURSTATE_INSTALLED:
-                continue
-            # 系统源恢复时自动让回 APT，不与本地包更新竞争。
-            if any(v.downloadable and any(o.trusted for o in v.origins) for v in pkg.versions):
-                continue
-            v = pkg.installed
-            packages[t] = Installed(t, v.version, v.architecture, v.homepage or "",
-                                    pkg._pkg.selected_state == api.SELSTATE_HOLD,
-                                    v.record.get("Vcs-Browser", "") or v.record.get("Vcs-Git", "").split(" ")[0])
-    return packages
+def installed_packages(targets, *, fresh=False):
+    return {
+        target: Installed(target, version, arch, homepage, held, vcs)
+        for target, version, arch, homepage, held, vcs in installed_local_records(targets, fresh=fresh)
+    }
 
 
 def metadata_files(app):
