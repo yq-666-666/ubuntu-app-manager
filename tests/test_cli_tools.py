@@ -92,6 +92,22 @@ class CliToolsTests(unittest.TestCase):
         self.assertIn(str(self.prefix), tool.uninstall_command)
         self.assertFalse(tool.update_command, "npm 没有跳过检查的直接更新入口")
 
+    def test_world_writable_node_or_npm_never_authorizes_package_changes(self):
+        self.node()
+        self.package("sample", "bin/cli.js")
+        paths = (self.prefix / "bin/node", self.prefix / "lib/node_modules/npm/bin/npm-cli.js")
+        for path in paths:
+            with self.subTest(runtime=path.name):
+                path.chmod(0o777)
+                tool, = (t for t in cli_tools.discover() if t.command == "sample")
+                self.assertEqual(tool.package, "sample")
+                self.assertIsNone(tool.target)
+                self.assertFalse(tool.uninstall_command)
+                path.chmod(0o755)
+                tool, = (t for t in cli_tools.discover() if t.command == "sample")
+                self.assertIsNotNone(tool.target)
+                self.assertTrue(tool.uninstall_command)
+
     def test_backup_scripts_are_ignored(self):
         self.command("old-cli.bak")
         self.assertEqual(cli_tools.discover(), [])

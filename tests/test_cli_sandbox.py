@@ -85,6 +85,9 @@ def npm_in_container():
     shutil.copytree("/runtime/npm", npm, symlinks=True)
     (prefix / "bin/npm").symlink_to(npm / "bin/npm-cli.js")
     (prefix / "bin/npx").symlink_to(npm / "bin/npx-cli.js")
+    # CI 的共享工具缓存可能允许其他用户写入。只给沙箱内的新副本设置常规安装权限。
+    (prefix / "bin/node").chmod(0o755)
+    (npm / "bin/npm-cli.js").chmod(0o755)
     catalog.APPLICATION_DIRS = [home / ".local/share/applications"]
     catalog.appimage_dirs = lambda: ()
     archives = {}

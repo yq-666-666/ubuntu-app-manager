@@ -40,7 +40,7 @@ assert not operations.load_categories() and not operations.load_favorites()
 operations.save_categories({app.desktop_id: "system"})
 PY
 if [[ -x /runtime/Xvfb ]]; then
-    /runtime/xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' /usr/bin/python3 -Bs - <<'PY'
+    /runtime/xvfb-run -e /dev/stderr -a -s '-screen 0 1280x900x24 -nolisten tcp' /usr/bin/python3 -Bs - <<'PY'
 import app_manager as manager
 from app_manager import Gio, GLib, Gtk
 app = Gtk.Application(application_id="org.local.DistributionTest", flags=Gio.ApplicationFlags.NON_UNIQUE)
@@ -94,16 +94,18 @@ class DistributionTests(unittest.TestCase):
                 "--setenv", "DBUS_SESSION_BUS_ADDRESS", "unix:path=/dev/null", "--setenv", "GSK_RENDERER", "cairo",
                 "--setenv", "GTK_A11Y", "none", "--chdir", "/tmp",
             ]
+            # On Ubuntu 26.04, X11/xkb is a symlink into xkeyboard-config-2.
             for name in ("glib-2.0", "fonts", "fontconfig", "icons/Adwaita", "icons/hicolor/index.theme",
-                         "gir-1.0", "gtk-4.0", "X11", "mime", "dpkg"):
+                         "gir-1.0", "gtk-4.0", "X11", "xkeyboard-config-2", "mime", "dpkg"):
                 path = "/usr/share/" + name
                 if Path(path).exists():
                     sandbox.extend(["--ro-bind", path, path])
             if Path("/etc/fonts").exists():
                 sandbox.extend(["--ro-bind", "/etc/fonts", "/etc/fonts"])
             if all(shutil.which(tool) for tool in ("Xvfb", "xvfb-run", "xauth")):
-                for tool in ("Xvfb", "xvfb-run"):
-                    sandbox.extend(["--ro-bind", os.path.realpath(shutil.which(tool)), "/runtime/" + tool])
+                for tool in ("Xvfb", "xvfb-run", "awk"):
+                    if program := shutil.which(tool):
+                        sandbox.extend(["--ro-bind", os.path.realpath(program), "/runtime/" + tool])
             probe = subprocess.run([*sandbox, "/bin/true"], capture_output=True, timeout=8)
             if probe.returncode:
                 self.skipTest("本机无法创建隔离命名空间 " + probe.stderr.decode(errors="replace"))
