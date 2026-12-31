@@ -7,8 +7,12 @@
 @define-color rail #f5f6fa;
 @define-color hover #f7f8fd;
 
-window.manager, .manager .library, .manager .topbar {
+window.manager, .manager .topbar {
     background: #fff;
+    color: @ink;
+}
+.manager .library {
+    background: #f7f8fc;
     color: @ink;
 }
 .manager .titlebar, .manager windowhandle {
@@ -162,8 +166,8 @@ window.manager, .manager .library, .manager .topbar {
     font-weight: 550;
 }
 .manager .nav-footer-btn:hover { background: #eaedf5; color: @accent; }
-.manager .library { padding: 0 23px; }
-.manager .library-head { min-height: 76px; }
+.manager .library { padding: 0 24px; }
+.manager .library-head { min-height: 70px; }
 .manager .job-bar {
     background: #f1f2ff;
     border: 1px solid #ddddfa;
@@ -198,15 +202,25 @@ window.manager, .manager .library, .manager .topbar {
     color: @accent;
 }
 .manager .column-bar {
-    background: #f5f6fa;
+    background: #fff;
+    border: 1px solid @rule;
     color: @muted;
-    min-height: 39px;
-    border-radius: 8px;
-    font-size: .88em;
-    font-weight: 500;
-    padding: 0 12px;
+    min-height: 40px;
+    border-radius: 11px;
+    font-size: .87em;
+    font-weight: 600;
+    padding: 0 16px;
+    margin-bottom: 10px;
 }
 .manager .app-list, .manager .tiles, .manager viewport { background: transparent; }
+.manager .list-card {
+    background: #fff;
+    border: 1px solid @rule;
+    border-radius: 14px;
+    margin-bottom: 16px;
+}
+.manager .list-card > row:first-child { border-top-left-radius: 14px; border-top-right-radius: 14px; }
+.manager .list-card > row:last-child { border-bottom: none; border-bottom-left-radius: 14px; border-bottom-right-radius: 14px; }
 .manager .app-list > row {
     border: none;
     padding: 0;
@@ -215,7 +229,7 @@ window.manager, .manager .library, .manager .topbar {
     background: transparent;
 }
 .manager .app-list > row:hover { background: @hover; }
-.manager .app-row { padding: 0 12px; min-height: 70px; }
+.manager .app-row { padding: 6px 16px; min-height: 68px; }
 .manager .pick { padding: 0; margin: 0; min-width: 23px; min-height: 28px; }
 .manager .pick check {
     min-width: 15px;
@@ -237,8 +251,22 @@ window.manager, .manager .library, .manager .topbar {
     font-size: .9em;
     color: @muted;
 }
-.manager .source { min-width: 89px; }
-.manager .app-row .source { color: @muted; font-size: .91em; }
+.manager .source { min-width: 96px; }
+.manager .source-pill {
+    font-size: .81em;
+    font-weight: 600;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: #eef0f6;
+    color: #556078;
+}
+.manager .source-pill.src-apt { background: #e8f1ff; color: #2058a8; }
+.manager .source-pill.src-snap { background: #fff2dc; color: #9c5308; }
+.manager .source-pill.src-flatpak { background: #eeedfd; color: #4e47c9; }
+.manager .source-pill.src-appimage { background: #e5f6f0; color: #116f56; }
+.manager .source-pill.src-web { background: #f2ecff; color: #673ab7; }
+.manager .source-pill.src-cli { background: #eceff6; color: #4a5568; }
+.manager .source-pill.src-external { background: #e5f6f0; color: #116f56; }
 .manager .desktop-header { min-width: 134px; }
 .manager .operations-header { min-width: 138px; }
 .manager .desktop-action {
@@ -282,20 +310,32 @@ window.manager, .manager .library, .manager .topbar {
 .manager .star-button { color: #68758b; }
 .manager .star-button.saved, .manager .star-button:hover { color: #c37f09; }
 .manager .star-button:hover { background: #fff4da; }
-.manager .tiles { margin: 13px 1px; padding: 0; }
+.manager .tiles { margin: 4px 1px 16px; padding: 0; }
 .manager .tiles > flowboxchild { padding: 0; margin: 0; background: none; }
 .manager .app-tile {
-    min-width: 153px;
-    padding: 7px 10px 13px;
-    border-radius: 13px;
-    border: 1px solid #e1e4ee;
+    min-width: 158px;
+    padding: 10px 12px 14px;
+    border-radius: 14px;
+    border: 1px solid @rule;
     background: #fff;
     color: @ink;
+    box-shadow: 0 1px 3px alpha(#1b2339, .04);
 }
-.manager .app-tile:hover { border-color: #bfbcf5; }
+.manager .app-tile:hover {
+    border-color: #b7b4f5;
+    box-shadow: 0 4px 12px alpha(#504bd1, .09);
+}
 .manager .app-tile .tile-launch { padding: 4px 0 10px; color: @ink; }
 .manager .app-tile .app-name { font-size: .96em; }
-.manager .batch-bar { min-height: 67px; border-top: 1px solid @rule; }
+.manager .batch-bar {
+    min-height: 60px;
+    background: #fff;
+    border: 1px solid @rule;
+    border-radius: 14px;
+    padding: 0 18px;
+    margin: 4px 0 14px;
+    box-shadow: 0 4px 14px alpha(#1b2339, .07);
+}
 .manager .selection-text { font-weight: 600; }
 .manager .primary, .manager-dialog .primary, .manager .quiet, .manager .outline {
     padding: 0 14px;
@@ -356,8 +396,23 @@ window.manager, .manager .library, .manager .topbar {
 }
 
 /* 深色主题 */
-window.manager.night, .manager.night .library, .manager.night .topbar,
-.manager.night .app-list > row, .manager.night .app-tile { background: #22232c; color: #f1f2fa; }
+window.manager.night, .manager.night .topbar { background: #22232c; color: #f1f2fa; }
+.manager.night .library { background: #1d1e27; color: #f1f2fa; }
+.manager.night .list-card, .manager.night .app-tile, .manager.night .batch-bar {
+    background: #252630;
+    border-color: #393c4d;
+    color: #f1f2fa;
+    box-shadow: none;
+}
+.manager.night .app-list > row { background: transparent; color: #f1f2fa; }
+.manager.night .source-pill { background: #343746; color: #b8c0d4; }
+.manager.night .source-pill.src-apt { background: #223859; color: #9bc5ff; }
+.manager.night .source-pill.src-snap { background: #48341d; color: #ffc57c; }
+.manager.night .source-pill.src-flatpak { background: #353459; color: #c8c6ff; }
+.manager.night .source-pill.src-appimage,
+.manager.night .source-pill.src-external { background: #1c413a; color: #83e6c3; }
+.manager.night .source-pill.src-web { background: #3a2d57; color: #d3b8ff; }
+.manager.night .source-pill.src-cli { background: #343746; color: #b8c0d4; }
 .manager.night .sidebar, .manager.night .brand { background: #1b1c25; border-color: #333541; }
 .manager.night .manager-menu { background: #2b2d39; border-color: #464a5e; }
 .manager.night .manager-menu .menu-action { color: #f1f2fa; }
@@ -402,7 +457,8 @@ window.manager.night, .manager.night .library, .manager.night .topbar,
 }
 .manager.night .desktop-action:hover { background: #434469; }
 .manager.night .search-box:focus-within { border-color: #908aff; }
-.manager.night .column-bar, .manager.night .view-switch { background: #2b2d39; }
+.manager.night .column-bar { background: #252630; border-color: #393c4d; }
+.manager.night .view-switch { background: #2b2d39; }
 .manager.night .view-switch button:checked { background: #464961; }
 .manager.night .on-desktop { color: #85e5c3; background: #1b423d; border-color: #1b423d; }
 .manager.night .on-desktop:hover { background: #235249; }
@@ -461,10 +517,10 @@ window.manager.night, .manager.night .library, .manager.night .topbar,
 .manager .update-status .open-action { min-width: 68px; }
 .manager .update-status spinner { min-width: 17px; min-height: 17px; }
 .manager .update-status progress { background: @accent; }
-.manager .update-channel { min-width: 114px; }
-.manager .update-size { min-width: 92px; }
+.manager .update-channel { min-width: 118px; }
+.manager .update-size { min-width: 92px; font-feature-settings: "tnum"; }
 .manager .update-action { min-width: 54px; padding: 0; }
-.manager .app-row .update-channel, .manager .app-row .update-size { color: @muted; font-size: .91em; }
+.manager .app-row .update-size { color: @muted; font-size: .91em; font-weight: 600; }
 .manager .security-mark { color: #128466; }
 .manager .open-action:disabled, .manager .pick:disabled { opacity: .52; }
 .manager.night .update-status { color: #c6c3ff; background: #313259; border-color: #434671; }
@@ -475,12 +531,12 @@ window.manager.night, .manager.night .library, .manager.night .topbar,
 
 /* 本地 DEB 安装 */
 .manager .deb-drop {
-    background: #f5f5ff;
-    border: 1px dashed #aaa8e9;
+    background: #fff;
+    border: 1.5px dashed #b4b2ee;
     color: #4741ba;
-    border-radius: 13px;
-    padding: 17px 20px;
-    min-height: 56px;
+    border-radius: 16px;
+    padding: 20px 24px;
+    min-height: 68px;
 }
 .manager .deb-drop .job-title { font-size: 1.1em; }
 .manager .deb-drop spinner { min-width: 30px; min-height: 30px; }
@@ -490,12 +546,11 @@ window.manager.night, .manager.night .library, .manager.night .topbar,
     background: #fff6e8;
     color: #904807;
 }
-.manager .deb-heading { min-height: 56px; margin-top: 9px; border-bottom: 1px solid @rule; }
-.manager .deb-heading .quiet { padding: 0 9px; font-weight: 500; }
-.manager.night .deb-drop { background: #313259; border-color: #665ea5; color: #ccc8ff; }
+.manager .deb-heading { min-height: 46px; margin: 12px 0 6px; padding: 0 4px; }
+.manager .deb-heading .quiet { padding: 0 10px; font-weight: 600; }
+.manager.night .deb-drop { background: #27293c; border-color: #665ea5; color: #ccc8ff; }
 .manager.night .deb-drop.deb-error { color: #ffc489; background: #483322; border-color: #614831; }
 .manager.night .deb-drop progress { background: #938cf8; }
-.manager.night .deb-heading { border-color: #373948; }
 .manager .deb-hint {
     padding: 17px 24px;
     background: @accent;
@@ -558,7 +613,7 @@ window.manager.night, .manager.night .library, .manager.night .topbar,
 .manager .storage-panel { padding: 0; }
 .manager .storage-canvas { padding: 4px 2px 30px; }
 .manager .storage-hero {
-    background: #f7f8fc;
+    background: #fff;
     border: 1px solid @rule;
     border-radius: 16px;
     padding: 20px 24px;
@@ -624,6 +679,7 @@ window.manager.night, .manager.night .library, .manager.night .topbar,
 .manager .storage-size-compact { min-width: 68px; }
 .manager .storage-size-sub { font-size: .83em; color: @muted; font-feature-settings: "tnum"; }
 .manager .storage-metric { min-width: 86px; }
+.manager .storage-enter-slot { min-width: 54px; }
 .manager .storage-cache-hint { font-size: .84em; font-weight: 650; color: #12785d; font-feature-settings: "tnum"; }
 .manager .storage-app-breakdown { min-width: 176px; }
 

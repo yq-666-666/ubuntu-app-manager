@@ -148,10 +148,16 @@ class UpdateRow(Gtk.ListBoxRow):
         row.append(identity)
         source = "npm 全局包" if item.target.source == "cli" else updates.channel(item.target)
         origin = label(item.external.source.label if item.external else source,
-                       "update-channel", truncate=True)
+                       "source-pill", truncate=True)
+        origin.add_css_class("src-external" if item.external else f"src-{item.target.source}")
+        origin.set_valign(Gtk.Align.CENTER)
+        origin.set_halign(Gtk.Align.START)
         if item.external:
             origin.set_tooltip_text(_release_info(item))
-        row.append(origin)
+        origin_cell = box(0, css="update-channel")
+        origin_cell.set_valign(Gtk.Align.CENTER)
+        origin_cell.append(origin)
+        row.append(origin_cell)
         row.append(label(size_text(item.size), "update-size", align=1))
         self.action = action_button("暂缓" if item.blocked else "更新",
                                     lambda: panel.prepare((item,)), "open-action",
@@ -204,6 +210,8 @@ class UpdatePanel(Gtk.Box):
         self.append(self.columns)
         self.list_box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         self.list_box.add_css_class("app-list")
+        self.list_box.add_css_class("list-card")
+        self.list_box.set_valign(Gtk.Align.START)
         self.list_box.set_sort_func(self._compare)
         self.scroller = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.scroller.set_child(self.list_box)

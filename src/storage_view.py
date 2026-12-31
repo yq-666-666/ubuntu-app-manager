@@ -386,7 +386,6 @@ class DirRow(Gtk.ListBoxRow):
         parent_size: int,
         color_idx: int | None,
         *,
-        groups: tuple[Gtk.SizeGroup, Gtk.SizeGroup] | None = None,
         reserve_enter: bool = False,
     ):
         super().__init__(selectable=False, activatable=False, focusable=False)
@@ -441,22 +440,19 @@ class DirRow(Gtk.ListBoxRow):
         ratio = (entry.size / parent_size) if parent_size > 0 else 0.0
         pct = f"占 {ratio * 100:.1f}%" if ratio >= 0.005 else ("< 0.5%" if entry.size > 0 else "—")
         metric.append(label(pct, "storage-size-sub", align=1))
-        if groups:
-            groups[0].add_widget(metric)
         row.append(metric)
 
         actions = box(6)
         actions.set_valign(Gtk.Align.CENTER)
         if entry.is_dir:
-            enter_btn = action_button(
+            actions.append(action_button(
                 "进入", lambda: panel.enter_directory(entry.path), "open-action",
                 tooltip=f"进入 {entry.name} 查看子项",
-            )
-            if groups:
-                groups[1].add_widget(enter_btn)
-            actions.append(enter_btn)
-        elif reserve_enter and groups:
-            actions.append(_placeholder(groups[1]))
+            ))
+        elif reserve_enter:
+            slot = Gtk.Box()
+            slot.add_css_class("storage-enter-slot")
+            actions.append(slot)
         open_target = entry.path if entry.is_dir else entry.path.parent
         actions.append(action_button(
             "", lambda p=open_target: panel.open_location(p),
@@ -477,14 +473,7 @@ class DirRow(Gtk.ListBoxRow):
 
 
 class LargeFileRow(Gtk.ListBoxRow):
-    def __init__(
-        self,
-        panel: StoragePanel,
-        item: LargeFileItem,
-        home: Path,
-        *,
-        groups: tuple[Gtk.SizeGroup, Gtk.SizeGroup] | None = None,
-    ):
+    def __init__(self, panel: StoragePanel, item: LargeFileItem, home: Path):
         super().__init__(selectable=False, activatable=False, focusable=False)
         self.item = item
         row = box(14, css="storage-row")
@@ -521,25 +510,19 @@ class LargeFileRow(Gtk.ListBoxRow):
         info.set_tooltip_text(f"{item.path}\n大小：{size_text(item.size)}\n{item.explanation.impact}")
         row.append(info)
 
-        size_lbl = label(size_text(item.size), "storage-size", align=1)
-        if groups:
-            groups[0].add_widget(size_lbl)
-        row.append(size_lbl)
+        row.append(label(size_text(item.size), "storage-size", align=1))
         actions = box(6)
         actions.set_valign(Gtk.Align.CENTER)
         actions.append(action_button(
             "", lambda: panel.open_location(item.path.parent),
             "icon-button", icon="folder-open", tooltip=f"打开所在文件夹：{item.path.parent}",
         ))
-        trash_btn = action_button(
+        actions.append(action_button(
             "移到回收站",
             lambda: panel.confirm_trash_entry(item.path, item.path.name, item.size, item.explanation.impact),
             "outline",
             tooltip=f"将 {item.path.name} 移到回收站",
-        )
-        if groups:
-            groups[1].add_widget(trash_btn)
-        actions.append(trash_btn)
+        ))
         row.append(actions)
         self.set_child(row)
 
@@ -679,6 +662,8 @@ class StoragePanel(Gtk.Box):
         self._scan_kwargs: dict = {}
         self._snapshot_path: Path | None = None
         self._row_size_groups: dict[str, tuple[Gtk.SizeGroup, ...]] = {}
+        self._report_rev = 0
+        self._tab_cache: dict[str, tuple[tuple, int, str, str]] = {}
 
         self._build_tools()
         self._build_scan_bar()
@@ -1160,6 +1145,8 @@ class StoragePanel(Gtk.Box):
 
     def _show_report(self, report):
         self.report = report
+        self._report_rev += 1
+        self._tab_cache.clear()
         if self.current_dir is None or not self.current_dir.is_dir() or not self.current_dir.is_relative_to(report.home):
             self.current_dir = report.home
         valid_ids = {item.id for item in report.cleanup_items}
@@ -1293,6 +1280,7 @@ class StoragePanel(Gtk.Box):
 
     def clear_selection(self):
         self.selected_ids.clear()
+        self._tab_cache.pop("cleanup", None)
         if self.active_tab == "cleanup":
             self._render_cleanup(reset_scroll=False)
         self._sync_header_tools()
@@ -1302,6 +1290,9 @@ class StoragePanel(Gtk.Box):
             self.selected_ids.add(item_id)
         else:
             self.selected_ids.discard(item_id)
+        if "cleanup" in self._tab_cache:
+            _old_key, cnt, hint, child = self._tab_cache["cleanup"]
+            self._tab_cache["cleanup"] = (self._tab_state_key("cleanup"), cnt, hint, child)
         self._sync_header_tools()
 
     def select_all_safe(self):
@@ -1315,6 +1306,7 @@ class StoragePanel(Gtk.Box):
             self.selected_ids.difference_update(safe_ids)
         else:
             self.selected_ids.update(safe_ids)
+        self._tab_cache.pop("cleanup", None)
         self._render_cleanup(reset_scroll=False)
         self._sync_header_tools()
 
@@ -1341,21 +1333,49 @@ class StoragePanel(Gtk.Box):
             return []
         return [item for item in self.report.cleanup_items if item.id in self.selected_ids]
 
+    def _tab_state_key(self, tab: str) -> tuple:
+        if tab == "cleanup":
+            return (self._report_rev, self.query, frozenset(self.selected_ids))
+        if tab == "envs":
+            return (self._report_rev, self.query, self.artifact_filter)
+        if tab == "dormant":
+            return (self._report_rev, self.query, self.dormant_min_days)
+        if tab == "explore":
+            return (self._report_rev, self.query, self.current_dir)
+        if tab == "large":
+            return (self._report_rev, self.query, self.large_category)
+        if tab == "apps":
+            return (self._report_rev, self.query, self.app_filter)
+        return (self._report_rev, self.query)
+
+    def _cache_tab(self, tab: str, count: int, hint: str, child: str):
+        self._tab_cache[tab] = (self._tab_state_key(tab), count, hint, child)
+
     def _refresh_current_tab(self, *, reset_scroll: bool):
         if self.report is None:
             self.stack.set_visible_child_name("empty")
             return
-        if self.active_tab == "cleanup":
+        tab = self.active_tab
+        cached = self._tab_cache.get(tab)
+        if cached is not None and cached[0] == self._tab_state_key(tab):
+            _key, count, hint, child = cached
+            self._set_owner_count(count)
+            self.sub_hint.set_text(hint)
+            self.stack.set_visible_child_name(child)
+            if reset_scroll:
+                self.page_scroll.get_vadjustment().set_value(0)
+            return
+        if tab == "cleanup":
             self._render_cleanup(reset_scroll=reset_scroll)
-        elif self.active_tab == "envs":
+        elif tab == "envs":
             self._render_envs(reset_scroll=reset_scroll)
-        elif self.active_tab == "dormant":
+        elif tab == "dormant":
             self._render_dormant(reset_scroll=reset_scroll)
-        elif self.active_tab == "explore":
+        elif tab == "explore":
             self._render_explore(reset_scroll=reset_scroll)
-        elif self.active_tab == "large":
+        elif tab == "large":
             self._render_large(reset_scroll=reset_scroll)
-        elif self.active_tab == "apps":
+        elif tab == "apps":
             self._render_apps(reset_scroll=reset_scroll)
         if reset_scroll:
             self.page_scroll.get_vadjustment().set_value(0)
@@ -1391,12 +1411,14 @@ class StoragePanel(Gtk.Box):
         self._clear_box(self.cleanup_box)
         matched = [item for item in report.cleanup_items if self._matches_cleanup(item)]
         self._set_owner_count(len(matched))
-        self.sub_hint.set_text("用户缓存先移入回收站（可撤销），系统清理需授权")
+        hint = "用户缓存先移入回收站（可撤销），系统清理需授权"
+        self.sub_hint.set_text(hint)
         if not matched:
             self.empty_icon.set_from_icon_name("object-select-symbolic")
             self.empty_title.set_text("没有匹配的清理建议" if self.query else "目前很干净，没有发现大型可清理缓存")
             self.empty_note.set_text("可切换到「环境与产物」或「久未使用」深入排查。" if not self.query else "请尝试其他关键词。")
             self.stack.set_visible_child_name("empty")
+            self._cache_tab("cleanup", 0, hint, "empty")
             return
 
         groups = self._new_groups("cleanup", 3)
@@ -1426,6 +1448,7 @@ class StoragePanel(Gtk.Box):
             self.cleanup_box.append(section)
 
         self.stack.set_visible_child_name("cleanup")
+        self._cache_tab("cleanup", len(matched), hint, "cleanup")
 
     def _matches_artifact_filter(self, item: DevArtifactItem) -> bool:
         if self.artifact_filter == "all":
@@ -1455,13 +1478,15 @@ class StoragePanel(Gtk.Box):
             self.clean_safe_artifacts_btn.set_label(
                 f"一键清理可重建索引/缓存 ({size_text(sum(a.size for a in safe_artifacts))})"
             )
-        self.sub_hint.set_text(f"共 {len(matched)} 项虚拟环境与项目产物（合计 {size_text(total)}），不触碰项目源码")
+        hint = f"共 {len(matched)} 项虚拟环境与项目产物（合计 {size_text(total)}），不触碰项目源码"
+        self.sub_hint.set_text(hint)
 
         self._clear_list(self.envs_list)
         self.envs_list.set_visible(bool(matched))
         self.envs_empty.set_visible(not matched)
         if not matched:
             self.stack.set_visible_child_name("envs")
+            self._cache_tab("envs", 0, hint, "envs")
             return
         groups = self._new_groups("envs", 3)
         any_conda = any(a.kind == "conda_env" for a in matched)
@@ -1470,6 +1495,7 @@ class StoragePanel(Gtk.Box):
                 self, item, report.home, groups=groups, reserve_cmd=any_conda,
             ))
         self.stack.set_visible_child_name("envs")
+        self._cache_tab("envs", len(matched), hint, "envs")
 
     def _clean_safe_artifacts(self):
         if self.report is None or self._cleaning or self._scanning:
@@ -1511,9 +1537,8 @@ class StoragePanel(Gtk.Box):
         ]
         self._set_owner_count(len(matched))
         total = sum(d.size for d in matched)
-        self.sub_hint.set_text(
-            f"超过 {self.dormant_min_days} 天未改动的大目录（>= 100 MB），共 {len(matched)} 个，合计 {size_text(total)}"
-        )
+        hint = f"超过 {self.dormant_min_days} 天未改动的大目录（>= 100 MB），共 {len(matched)} 个，合计 {size_text(total)}"
+        self.sub_hint.set_text(hint)
 
         self._clear_list(self.dormant_list)
         self.dormant_list.set_visible(bool(matched))
@@ -1521,11 +1546,13 @@ class StoragePanel(Gtk.Box):
         if not matched:
             self.dormant_empty_title.set_text(f"没有超过 {self.dormant_min_days} 天未改动的大文件夹")
             self.stack.set_visible_child_name("dormant")
+            self._cache_tab("dormant", 0, hint, "dormant")
             return
         groups = self._new_groups("dormant", 2)
         for item in matched:
             self.dormant_list.append(DormantFolderRow(self, item, report.home, groups=groups))
         self.stack.set_visible_child_name("dormant")
+        self._cache_tab("dormant", len(matched), hint, "dormant")
 
     def _render_explore(self, *, reset_scroll: bool):
         report = self.report
@@ -1580,7 +1607,8 @@ class StoragePanel(Gtk.Box):
             if self._matches_query(e.name, e.explanation.title, e.explanation.summary, e.explanation.category)
         ]
         self._set_owner_count(len(matched))
-        self.sub_hint.set_text("点击彩色区块或文件夹名称即可逐层深入查看")
+        hint = "点击彩色区块或文件夹名称即可逐层深入查看"
+        self.sub_hint.set_text(hint)
 
         sized = [e for e in matched if e.size > 0]
         tm_items: list[TreemapItem] = []
@@ -1615,15 +1643,15 @@ class StoragePanel(Gtk.Box):
         if not matched:
             self.explore_empty_title.set_text("没有匹配的文件或目录" if self.query else "该目录为空")
             self.stack.set_visible_child_name("explore")
+            self._cache_tab("explore", 0, hint, "explore")
             return
 
         visible_entries = matched[:200]
-        groups = self._new_groups("explore", 2)
         any_dir = any(e.is_dir for e in visible_entries)
         for entry in visible_entries:
             self.dir_list.append(DirRow(
                 self, entry, parent_size, color_map.get(entry.path),
-                groups=groups, reserve_enter=any_dir,
+                reserve_enter=any_dir,
             ))
         if len(matched) > 200:
             note_row = Gtk.ListBoxRow(selectable=False, activatable=False, focusable=False)
@@ -1635,6 +1663,7 @@ class StoragePanel(Gtk.Box):
             note_row.set_child(note_box)
             self.dir_list.append(note_row)
         self.stack.set_visible_child_name("explore")
+        self._cache_tab("explore", len(matched), hint, "explore")
 
     def _jump_folder_insights(self):
         if self.current_dir is None or self.report is None:
@@ -1684,17 +1713,19 @@ class StoragePanel(Gtk.Box):
         ]
         self._set_owner_count(len(matched))
         total = sum(f.size for f in matched)
-        self.sub_hint.set_text(f"主目录内 50 MB 以上单文件，当前 {len(matched)} 个（合计 {size_text(total)}）")
+        hint = f"主目录内 50 MB 以上单文件，当前 {len(matched)} 个（合计 {size_text(total)}）"
+        self.sub_hint.set_text(hint)
         self._clear_list(self.large_list)
         self.large_list.set_visible(bool(matched))
         self.large_empty.set_visible(not matched)
         if not matched:
             self.stack.set_visible_child_name("large")
+            self._cache_tab("large", 0, hint, "large")
             return
-        groups = self._new_groups("large", 2)
         for item in matched:
-            self.large_list.append(LargeFileRow(self, item, report.home, groups=groups))
+            self.large_list.append(LargeFileRow(self, item, report.home))
         self.stack.set_visible_child_name("large")
+        self._cache_tab("large", len(matched), hint, "large")
 
     def _matches_app_filter(self, app: AppStorageItem) -> bool:
         if self.app_filter == "all":
@@ -1717,12 +1748,14 @@ class StoragePanel(Gtk.Box):
             and self._matches_query(app.name, app.note, app.source_label, *(str(p) for p in app.all_paths))
         ]
         self._set_owner_count(len(matched))
-        self.sub_hint.set_text("紫色为数据与配置，绿色为可安全清理缓存；已装软件可直接发起安全卸载")
+        hint = "紫色为数据与配置，绿色为可安全清理缓存；已装软件可直接发起安全卸载"
+        self.sub_hint.set_text(hint)
         self._clear_list(self.apps_list)
         self.apps_list.set_visible(bool(matched))
         self.apps_empty.set_visible(not matched)
         if not matched:
             self.stack.set_visible_child_name("apps")
+            self._cache_tab("apps", 0, hint, "apps")
             return
         groups = self._new_groups("apps", 4)
         any_cache = any(a.cache_paths and a.cache_size >= 1024 * 1024 for a in matched)
@@ -1733,6 +1766,7 @@ class StoragePanel(Gtk.Box):
                 groups=groups, reserve_cache=any_cache, reserve_uninstall=any_uninstall,
             ))
         self.stack.set_visible_child_name("apps")
+        self._cache_tab("apps", len(matched), hint, "apps")
 
     def copy_command(self, command: str):
         self.owner.get_clipboard().set(command)

@@ -28,8 +28,8 @@
 也可以在下载目录打开终端安装。若要核对文件完整性，请一并下载同名的 `.sha256` 文件。
 
 ```bash
-sha256sum -c ubuntu-app-manager_3.0.0-1_all.deb.sha256
-sudo apt install ./ubuntu-app-manager_3.0.0-1_all.deb
+sha256sum -c ubuntu-app-manager_3.0.1-1_all.deb.sha256
+sudo apt install ./ubuntu-app-manager_3.0.1-1_all.deb
 ```
 
 这是独立社区项目，界面为简体中文。已在 Ubuntu 22.04 桌面验证，运行需要系统 Python 3.10+ 和 GTK 4.6+。安装包未签名，不添加 APT 软件源。校验和用于检查文件是否一致，安装前请确认下载来源。

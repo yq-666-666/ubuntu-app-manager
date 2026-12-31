@@ -169,6 +169,8 @@ class DebPanel(Gtk.Box):
         self.append(self.files_head)
         self.list_box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         self.list_box.add_css_class("app-list")
+        self.list_box.add_css_class("list-card")
+        self.list_box.set_valign(Gtk.Align.START)
         self.scroller = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.scroller.set_child(self.list_box)
         self.append(self.scroller)

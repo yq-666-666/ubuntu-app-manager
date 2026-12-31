@@ -304,8 +304,14 @@ class AppRow(Gtk.ListBoxRow):
             detail += "\n" + state.missing
         identity.set_tooltip_text(entry.name + "\n" + detail)
         content.append(identity)
-        self.source = label(entry.source_label, "source", align=0.0)
-        content.append(self.source)
+        self.source = label(entry.source_label, "source-pill", align=0.5)
+        self.source.add_css_class(f"src-{entry.source}")
+        self.source.set_valign(Gtk.Align.CENTER)
+        self.source.set_halign(Gtk.Align.START)
+        source_cell = box(0, css="source")
+        source_cell.set_valign(Gtk.Align.CENTER)
+        source_cell.append(self.source)
+        content.append(source_cell)
         content.append(self.shortcut_button)
         if entry.cli and entry.cli.target:
             action, callback = "查看更新", owner._show_updates_for
@@ -612,6 +618,8 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         main.append(self.pages)
         self.list_box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         self.list_box.add_css_class("app-list")
+        self.list_box.add_css_class("list-card")
+        self.list_box.set_valign(Gtk.Align.START)
         self.list_box.set_sort_func(self._compare)
         self.scroller = self._page(self.list_box, "list")
         self.grid = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
