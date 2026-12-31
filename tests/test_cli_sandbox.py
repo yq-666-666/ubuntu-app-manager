@@ -23,6 +23,7 @@ def native_trash():
     import operations
 
     home = Path.home()
+    cli_tools._APT_ROOT = home
     data = home / ".local/share"
     assert Path(GLib.get_user_data_dir()) == data
     for command in ("agy", "qoderclicn"):

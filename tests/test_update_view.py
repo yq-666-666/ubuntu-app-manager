@@ -204,6 +204,7 @@ class UpdateViewTests(unittest.TestCase):
         self.assertIn(self.first.target, self.check.call_args.args[0])
         w.select_view("cli")
         w.uninstall(entry)
+        wait_for(lambda: self.pending is not None)
         detail = self.pending.get_content_area().get_last_child().get_child().get_child().get_text()
         self.assertIn("helper、tool", detail)
         self.assertIn(str(prefix), detail)
@@ -354,6 +355,48 @@ class UpdateViewTests(unittest.TestCase):
             self.assertEqual(release_sources.read_choices(), {item.target.package: "https://example.org/editor.deb"})
             self.assertEqual(self.check.call_count, 2)
             self.assertIsNone(self.panel.channel_dialog)
+
+    def test_channel_window_filters_and_bulk_ignore_unavailable(self):
+        import release_sources
+        from release_sources import Source
+        from release_updates import Status
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(release_sources, "preferences_path", return_value=Path(directory) / "prefs.json"):
+            ok_target = UpdateTarget("apt", "code")
+            bad_target = UpdateTarget("apt", "local")
+            ok_status = Status(ok_target, "1.0", Source("github", "https://github.com/example/ok"), "current", "版本一致")
+            bad_status = Status(bad_target, "1.0", Source("unknown", ""), "unknown", "未发现公开发布地址")
+            self.report = replace(self.report, local=(), items=(), sources=(ok_status, bad_status))
+            self.open()
+            self.assertIn("1 个可用独立渠道", self.panel.note.get_text())
+            self.assertNotIn("1/2", self.panel.note.get_text())
+            self.panel.channels.emit("clicked")
+            dialog = self.panel.channel_dialog
+            self.assertTrue(dialog.ignore_unavailable.get_visible())
+            dialog.set_filter("working")
+            visible_working = [r for r, _b, _t in dialog.entries if r.get_visible()]
+            self.assertEqual(len(visible_working), 1)
+            dialog.set_filter("unavailable")
+            visible_bad = [r for r, _b, _t in dialog.entries if r.get_visible()]
+            self.assertEqual(len(visible_bad), 1)
+            # 忽略操作在窗口内即时更新，不关闭窗口也不触发全量重扫
+            calls_before = self.check.call_count
+            dialog.ignore_unavailable.emit("clicked")
+            self.assertEqual(release_sources.read_choices(), {"local": "off"})
+            self.assertIs(self.panel.channel_dialog, dialog)
+            self.assertEqual(self.check.call_count, calls_before)
+            self.assertFalse(dialog.ignore_unavailable.get_visible())
+            self.assertIn("(0)", dialog.filter_buttons["unavailable"].get_label())
+            self.assertIn("(1)", dialog.filter_buttons["disabled"].get_label())
+            # 单行恢复也不关闭窗口，仅在关闭窗口后统一检查一次
+            dialog._quick_toggle("local", "")
+            self.assertEqual(release_sources.read_choices(), {})
+            self.assertIs(self.panel.channel_dialog, dialog)
+            self.assertEqual(self.check.call_count, calls_before)
+            dialog.close()
+            self.idle()
+            self.assertIsNone(self.panel.channel_dialog)
+            self.assertEqual(self.check.call_count, calls_before + 1)
 
     def test_incomplete_system_package_is_named_before_downloading(self):
         self.independent(pending=("unfinished-app",))

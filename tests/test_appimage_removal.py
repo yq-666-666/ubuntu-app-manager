@@ -35,6 +35,7 @@ class AppImageRemovalTests(unittest.TestCase):
 
         for change in (
             patch.multiple(catalog, HOME=home, USER_APPLICATIONS=self.menu, APPLICATION_DIRS=[self.menu]),
+            patch("cli_tools._APT_ROOT", home),
             patch.object(catalog.GLib, "get_user_special_dir", return_value=str(self.apps)),
             patch.object(operations, "USER_APPLICATIONS", self.menu),
             patch.object(Gio.File, "trash", move),

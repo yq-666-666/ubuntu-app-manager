@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 import tempfile
@@ -238,7 +239,7 @@ class UpdatePanel(Gtk.Box):
         words.append(self.progress)
         self.status.append(words)
         self.channels = action_button("更新渠道", self.show_channels, "open-action",
-                                      tooltip="查看或设置无 APT 软件源的 DEB 更新渠道")
+                                      tooltip="可用渠道已自动生效，无需手动应用；点击可查看明细或一键忽略无法检查的应用")
         self.channels.set_visible(False)
         self.status.append(self.channels)
         self.cancel = action_button("取消", self.cancel_job, "open-action")
@@ -294,7 +295,7 @@ class UpdatePanel(Gtk.Box):
     def open(self):
         if self.owner.scanning and not self.owner.apps:
             return
-        if not self.stage and (self.report is None or monotonic() - self._checked_at > 300):
+        if not self.stage and (self.report is None or monotonic() - self._checked_at > 1800):
             self.check()
 
     def update_badge(self):
@@ -348,19 +349,26 @@ class UpdatePanel(Gtk.Box):
         parts = []
         if self.report.pending:
             parts.append(self.report.pending[0] + " 配置未完成，已暂停 APT / DEB 安装")
+        if self.report.errors:
+            parts.append("部分来源未能检查" if self.report.checked else "未能检查更新")
+
+        checked_labels = []
+        if "APT" in self.report.checked and not self.report.pending:
+            checked_labels.append(f"APT（索引 {self._index}）" if self._index else "APT")
+        checked_labels.extend(name for name in self.report.checked if name != "APT")
         if self.report.sources:
             resolved = sum(s.state in ("current", "ahead", "update") for s in self.report.sources)
             enabled = sum(s.state != "disabled" for s in self.report.sources)
-            parts.append(f"独立渠道已核实 {resolved}/{enabled}" if enabled else "已关闭独立检查")
-        if "APT" in self.report.checked and not self.report.pending:
-            parts.append(f"APT 本地索引  {self._index}" if self._index else "APT 使用本地索引")
-            if old_index(self._index):
-                parts.append("建议联网检查")
-        parts.extend(f"{name} 已检查" for name in self.report.checked if name != "APT")
+            if resolved:
+                checked_labels.append(f"{resolved} 个可用独立渠道")
+            elif enabled == 0:
+                parts.append("已忽略独立渠道")
+        if checked_labels:
+            parts.append("已检查 " + "、".join(checked_labels))
+        if "APT" in self.report.checked and not self.report.pending and old_index(self._index):
+            parts.append("建议联网检查")
         if self.report.local and not self.report.sources:
-            parts.append(f"{len(self.report.local)} 个包无软件源")
-        if self.report.errors:
-            parts.insert(0, "部分来源未能检查" if self.report.checked else "未能检查更新")
+            parts.append(f"{len(self.report.local)} 个独立安装包无系统源")
         self._display("  ·  ".join(parts) or "当前没有可检查的应用",
                       error=bool(self.report.errors or self.report.pending))
 
@@ -370,6 +378,26 @@ class UpdatePanel(Gtk.Box):
         if self.channel_dialog is None:
             self.channel_dialog = ChannelWindow(self)
         self.channel_dialog.present()
+
+    def apply_disabled_channels(self, packages: set[str]):
+        """在内存中同步忽略的独立渠道，无需重新联网扫描。"""
+        if not self.report or not packages:
+            return
+        from release_sources import Source
+        from release_updates import Status
+        new_sources = tuple(
+            Status(s.target, s.current, Source("disabled", ""), "disabled",
+                   "已关闭独立检查，系统软件源仍然有效", None)
+            if s.target.package in packages else s
+            for s in self.report.sources
+        )
+        new_items = tuple(
+            item for item in self.report.items
+            if not (item.external is not None and item.target.package in packages)
+        )
+        self.report = replace(self.report, items=new_items, sources=new_sources)
+        self._rebuild()
+        self._idle_status()
 
     def show_details(self):
         lines = [self._status_detail] if self._status_detail else []
@@ -615,11 +643,11 @@ class UpdatePanel(Gtk.Box):
                 title, note = "没有匹配的更新", "请换个关键词，或查看全部更新"
         elif not self.groups:
             title, note = "没有可检查的应用", "支持 APT、独立 DEB、Snap、Flatpak 和可核实的 npm 全局包"
-        elif self.report.errors or self.report.local:
-            title, note = "部分来源未能检查", "请查看更新渠道或检查详情，确认网络和软件源后再试"
+        elif self.report.errors:
+            title, note = "部分来源未能检查", "请查看检查详情，确认网络和软件源后再试"
             icon = "dialog-warning"
         else:
-            title, note = "暂未发现可用更新", "基于已检查的来源，可点击“联网检查”获取最新信息"
+            title, note = "暂未发现可用更新", "已自动检查系统源与可用独立渠道，可点击“联网检查”获取最新信息"
             icon = "object-select"
         self.empty_title.set_text(title)
         self.empty_note.set_text(note)

@@ -15,6 +15,7 @@ from pathlib import Path
 
 from gi.repository import GLib
 
+import running_apps
 from catalog import AppEntry, USER_APPLICATIONS, _exec_argv, _load_desktop
 from operations import DesktopIndex, FileVersion, trash_confirmed_files
 
@@ -171,6 +172,7 @@ def plan_local_removal(entry: AppEntry, desktop: Path) -> LocalRemoval:
         shortcut, warning = None, str(error)
     if shortcut and not _owned_regular(shortcut.path):
         shortcut, warning = None, "无法确认桌面快捷方式的归属，将保留该文件"
+    running_apps.require_files_stopped(entry.name, wrapper, directory=bundle)
     return LocalRemoval(bundle_version, wrapper_version, icon_version, launcher_version, shortcut, warning)
 
 

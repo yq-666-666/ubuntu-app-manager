@@ -92,17 +92,26 @@ def read_choices(path=None):
 
 def save_choice(package, value, path=None):
     """空值恢复自动识别，off 表示仅使用系统源。保存地址时不保留授权参数。"""
-    if not _PACKAGE.fullmatch(package):
-        raise ValueError("软件包名无效")
-    value = value.strip()
-    if value not in ("", "off"):
-        custom_source(value)
+    save_choices({package: value}, path=path)
+
+
+def save_choices(updates_map, path=None):
+    """批量保存更新渠道偏好。空值恢复自动识别，off 表示忽略该应用的独立检查。"""
+    cleaned = {}
+    for package, value in updates_map.items():
+        if not _PACKAGE.fullmatch(package):
+            raise ValueError("软件包名无效")
+        value = value.strip()
+        if value not in ("", "off"):
+            custom_source(value)
+        cleaned[package] = value
     path = path or preferences_path()
     choices = read_choices(path)
-    if value:
-        choices[package] = value
-    else:
-        choices.pop(package, None)
+    for package, value in cleaned.items():
+        if value:
+            choices[package] = value
+        else:
+            choices.pop(package, None)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="utf-8") as f:
         try:

@@ -1,6 +1,7 @@
 """在临时用户目录中验证本地应用通过 GIO 卸载和还原。"""
 
 import base64
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,13 +14,16 @@ def check_round_trip():
     # 在子进程设置 HOME 后才导入 GLib，以免复用真实用户的目录缓存。
     from gi.repository import GLib
     import catalog
+    import cli_tools
     import local_apps
+    import running_apps
 
     home = Path(sys.argv[1])
     data = home / ".local/share"
     assert Path.home() == home and Path(GLib.get_user_data_dir()) == data
     assert catalog.USER_APPLICATIONS == data / "applications"
     catalog.APPLICATION_DIRS = [catalog.USER_APPLICATIONS]
+    cli_tools._APT_ROOT = home
 
     bundle = data / "antigravity"
     binary = bundle / "antigravity-app"
@@ -56,9 +60,24 @@ def check_round_trip():
         executable.chmod(0o755)
     alias = bundle / "antigravity"
     alias.symlink_to(binary.name)
+    helper = bundle / "libexec/helper"
+    helper.parent.mkdir()
+    shutil.copy2("/usr/bin/sleep", helper)
 
     entry, = catalog.discover_apps()
     plan = local_apps.plan_local_removal(entry, desktop)
+    child = subprocess.Popen([str(helper), "30"])
+    try:
+        try:
+            local_apps.trash_local_app(entry, desktop, plan)
+        except running_apps.AppRunning:
+            pass
+        else:
+            raise AssertionError("running helper must block local removal")
+        assert child.poll() is None and all(p.exists() for p in files)
+    finally:
+        child.terminate()
+        child.wait(timeout=3)
     local_apps.trash_local_app(entry, desktop, plan)
     expected = {bundle, wrapper, icon, menu, shortcut}
     assert not any(path.exists() or path.is_symlink() for path in expected)

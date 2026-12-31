@@ -519,7 +519,8 @@ def _initial_snaps() -> set[str] | None:
         return None
 
 
-def _classify(apps: list[AppEntry]) -> None:
+def _classify(apps: list[AppEntry]) -> set[str] | frozenset[str] | None:
+    """标记图形应用的初装归属，返回同一份初装清单供命令行工具筛选。"""
     debs = _initial_debs()
     snaps = _initial_snaps()
     defaults = set()
@@ -544,6 +545,7 @@ def _classify(apps: list[AppEntry]) -> None:
         elif (app.source in ("web", "appimage") or app.flatpak_scope == "user"
               or (app.desktop_path and app.desktop_path.parent == USER_APPLICATIONS)):
             app.preinstalled = False
+    return debs
 
 
 def discover_apps() -> list[AppEntry]:
@@ -576,10 +578,10 @@ def discover_apps() -> list[AppEntry]:
                 apps.append(entry)
                 seen_appimages.add(resolved)
 
-    _classify(apps)
+    initial_debs = _classify(apps)
     # 已有独立桌面入口的启动脚本不再重复展示。保留有其他命令别名或安装记录的工具。
     launchers = {Path(argv[0]) for app in apps if (argv := _command(_exec_argv(app.exec_line)))}
-    for tool in discover_cli_tools(HOME):
+    for tool in discover_cli_tools(HOME, initial_debs=initial_debs or ()):
         if (tool.entrypoint in launchers and len(tool.aliases) == 1
                 and not tool.package and not tool.update_command):
             continue

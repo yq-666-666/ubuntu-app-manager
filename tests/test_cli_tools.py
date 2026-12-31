@@ -27,6 +27,9 @@ class CliToolsTests(unittest.TestCase):
         env = patch.dict(os.environ, HOME=str(self.home), PATH="/usr/bin:/bin")
         env.start()
         self.addCleanup(env.stop)
+        system = patch.object(cli_tools, "_APT_ROOT", self.home)
+        system.start()
+        self.addCleanup(system.stop)
 
     def command(self, name, target=None, directory=None):
         path = (directory or self.bin) / name
@@ -141,6 +144,8 @@ class CliToolsTests(unittest.TestCase):
         self.assertEqual(tool.update_command, (str(program), "update"))
         self.assertEqual(set(tool.removal_files), {link, program, receipt})
         self.assertIsNone(tool.target)
+        with patch.object(cli_tools, "_manual_debs", side_effect=AssertionError("用户命令复核无需扫描 APT")):
+            cli_tools.confirm_tool(tool)
         program.write_bytes(b"\x7fELFchanged")
         changed, = cli_tools.discover()
         self.assertFalse(changed.update_command)

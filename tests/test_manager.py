@@ -1,6 +1,8 @@
 """交互回归测试。所有文件、收藏和桌面均在临时目录中，系统卸载始终被替换。"""
 
 import json
+import shutil
+import subprocess
 import tempfile
 import time
 import unittest
@@ -68,6 +70,7 @@ class ManagerTests(unittest.TestCase):
             patch.object(manager.ConfirmDialog, "present", capture),
             patch.object(operations, "settings_path", side_effect=lambda name: self.home / name),
             patch.object(catalog, "HOME", self.home),
+            patch.object(cli_tools, "_APT_ROOT", self.home),
             patch.object(operations, "USER_APPLICATIONS", self.menu),
             patch.object(Gio.File, "set_attribute_string", return_value=True),
             patch.object(Gio.File, "trash", trash),
@@ -152,6 +155,62 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(w.row_menu(entry)[-1][0], "如何卸载")
         self.assertFalse(list(self.desktop.iterdir()))
 
+    def test_exact_command_precedes_partial_matches_and_enter_only_copies(self):
+        w = self.win
+        for name, command in (("brightnessctl", "brightnessctl"), ("GitHub CLI", "gh")):
+            path = Path("/usr/bin") / command
+            tool = cli_tools.CliTool(name, command, path, path, (command,), "1.0", "APT / DEB", command)
+            self.apps.append(catalog._cli_entry(tool))
+        gh = self.apps[-1]
+        w.refresh(background=False)
+        self.assertNotIn(gh, w.shown)
+        w.search.set_text("gh")
+        self.assertEqual(w.shown, [gh])
+        w.search.set_text("g")
+        self.assertNotIn(gh, w.shown)
+        with patch.object(w, "get_clipboard") as clipboard, patch.object(manager, "open_application") as opened:
+            for view in ("cli", "all"):
+                w.select_view(view)
+                w.search.set_text("GH")
+                self.assertEqual(w.shown, [gh, self.apps[-2]])
+                w.search.emit("activate")
+                clipboard.return_value.set.assert_called_once_with("gh")
+                clipboard.reset_mock()
+                opened.assert_not_called()
+
+    def test_external_apt_install_and_removal_refresh_the_open_cli_search(self):
+        dpkg = self.home / "var/lib/dpkg"
+        (dpkg / "info").mkdir(parents=True)
+        status = dpkg / "status"
+        status.touch()
+        states = self.home / "var/lib/apt/extended_states"
+        states.parent.mkdir()
+        states.touch()
+
+        def scan():
+            return [catalog._cli_entry(tool) for tool in cli_tools.discover(self.home)]
+
+        with patch.object(manager, "APPLICATION_DIRS", []), patch.object(manager, "appimage_dirs", return_value=()), \
+                patch.object(manager, "discover_apps", side_effect=scan):
+            w = manager.AppManagerWindow(self.app, async_load=True)
+            self.addCleanup(w.close)
+            wait_for(lambda: not w.scanning)
+            w.select_view("cli")
+            w.search.set_text("gh")
+            self.assertFalse(w.shown)
+            program = self.home / "usr/bin/gh"
+            program.parent.mkdir(parents=True)
+            program.touch(mode=0o755)
+            (dpkg / "info/gh.list").write_text("/usr/bin/gh\n")
+            pending = dpkg / "status-new"
+            pending.write_text("Package: gh\nStatus: install ok installed\nVersion: 2.4.0\n\n")
+            pending.replace(status)
+            wait_for(lambda: bool(w.shown))
+            self.assertEqual([entry.cli.path for entry in w.shown], [program])
+            status.write_text("")
+            wait_for(lambda: not w.shown)
+            self.assertEqual(w.search.get_text(), "gh")
+
     def test_home_shows_added_desktop_apps_and_retains_full_search_and_update_targets(self):
         w = self.win
         self.apps[1].preinstalled = True
@@ -191,6 +250,7 @@ class ManagerTests(unittest.TestCase):
             self.assertIn("更新", self.pending.get_title())
             self.respond(False)
             w.uninstall(entry)
+            wait_for(lambda: self.pending is not None)
             detail = self.pending.get_content_area().get_last_child().get_child().get_child().get_text()
             self.assertIn(str(entry.cli.entrypoint), detail)
             self.assertIn(str(entry.cli.path), detail)
@@ -201,6 +261,29 @@ class ManagerTests(unittest.TestCase):
             wait_for(lambda: not w._busy and not w.scanning)
             self.assertIn("已变化", w.status.get_text())
             self.assertTrue(entry.cli.path.exists())
+            manager.subprocess.run.assert_not_called()
+
+    def test_cli_running_before_or_after_confirmation_keeps_program_and_records(self):
+        entry = self.add_cli(native=True)
+        tool = entry.cli
+        proc = self.home / "proc/8500000"
+        proc.mkdir(parents=True)
+        exe = proc / "exe"
+        with patch.dict("os.environ", HOME=str(self.home), PATH="/usr/bin:/bin"), \
+                patch.object(manager.running_apps, "_PROC", proc.parent):
+            exe.symlink_to(tool.path)
+            self.win.uninstall(entry)
+            wait_for(lambda: not self.win._busy)
+            self.assertIsNone(self.pending)
+            self.assertIn("仍在运行", self.win.status.get_text())
+            exe.unlink()
+            self.win.uninstall(entry)
+            wait_for(lambda: self.pending is not None)
+            exe.symlink_to(tool.path)
+            self.respond(True)
+            wait_for(lambda: not self.win._busy and not self.win.scanning)
+            self.assertIn("仍在运行", self.win.status.get_text())
+            self.assertTrue(all(p.exists() for p in tool.removal_files))
             manager.subprocess.run.assert_not_called()
 
     def test_category_choice_is_personal_persistent_and_reversible(self):
@@ -480,6 +563,36 @@ class ManagerTests(unittest.TestCase):
         self.win.refresh(background=False)
         return entry, image, shortcut
 
+    def start_temporary_program(self, program):
+        child = subprocess.Popen([str(program), "30"])
+        self.addCleanup(child.wait, timeout=3)
+        self.addCleanup(child.terminate)
+        return child
+
+    def test_appimage_running_before_confirmation_keeps_file_and_shortcut(self):
+        entry, image, shortcut = self.make_removable_appimage()
+        shutil.copy2("/usr/bin/sleep", image)
+        child = self.start_temporary_program(image)
+        self.win.uninstall(entry)
+        wait_for(lambda: not self.win._busy)
+        self.assertIsNone(self.pending)
+        self.assertIn("仍在运行", self.win.status.get_text())
+        self.assertTrue(image.exists() and shortcut.exists())
+        self.assertIsNone(child.poll())
+
+    def test_newly_started_appimage_stops_before_moving_any_files(self):
+        entry, image, shortcut = self.make_removable_appimage()
+        shutil.copy2("/usr/bin/sleep", image)
+        self.win.uninstall(entry)
+        wait_for(lambda: self.pending is not None)
+        child = self.start_temporary_program(image)
+        self.respond(True)
+        wait_for(lambda: not self.win._busy and not self.win.scanning)
+        self.assertTrue(image.exists() and shortcut.exists())
+        self.assertFalse(list(self.trash.iterdir()))
+        self.assertIn("仍在运行", self.win.status.get_text())
+        self.assertIsNone(child.poll())
+
     def test_appimage_row_grid_and_confirmation_keep_favorites_until_success(self):
         w = self.win
         entry, image, shortcut = self.make_removable_appimage()
@@ -488,6 +601,7 @@ class ManagerTests(unittest.TestCase):
         row.check.set_active(True)
         row.more.emit("clicked")
         w.menus.current.get_last_child().emit("clicked")
+        wait_for(lambda: self.pending is not None)
         self.assertIn("卸载", self.pending.get_title())
         detail = self.pending.get_content_area().get_last_child().get_child().get_child().get_text()
         self.assertIn(str(image), detail)
@@ -499,10 +613,12 @@ class ManagerTests(unittest.TestCase):
         w.select_view("appimage")
         self.assertTrue(row.uninstall_button.get_visible())
         row.uninstall_button.emit("clicked")
+        wait_for(lambda: self.pending is not None)
         self.respond(False)
         w.set_grid(True)
         w.tiles[entry.desktop_id].more.emit("clicked")
         w.menus.current.get_last_child().emit("clicked")
+        wait_for(lambda: self.pending is not None)
         self.respond(True)
         wait_for(lambda: not w._busy and not w.scanning)
         self.assertFalse(image.exists() or shortcut.exists())
@@ -517,6 +633,7 @@ class ManagerTests(unittest.TestCase):
         w = self.win
         entry, image, shortcut = self.make_removable_appimage()
         w.uninstall(entry)
+        wait_for(lambda: self.pending is not None)
         changed = self.home / "new"
         changed.write_bytes(b"replacement")
         changed.replace(image)
@@ -534,6 +651,7 @@ class ManagerTests(unittest.TestCase):
         w.toggle_selection(entry, True)
         w.set_grid(True)
         w.uninstall(entry)
+        wait_for(lambda: self.pending is not None)
         with patch.object(w, "_background") as job:
             self.respond(True)
             job.assert_called_once()
@@ -570,6 +688,7 @@ class ManagerTests(unittest.TestCase):
                 respond(chooser, Gtk.ResponseType.ACCEPT if chosen else Gtk.ResponseType.CANCEL)
                 self.assertIsNone(w._appimage_chooser)
         self.assertTrue(image.exists() and shortcut.exists() and entry.desktop_path.exists())
+        wait_for(lambda: self.pending is not None)
         self.respond(True)
         wait_for(lambda: not w._busy and not w.scanning)
         self.assertFalse(image.exists() or shortcut.exists() or entry.desktop_path.exists())
@@ -584,6 +703,168 @@ class ManagerTests(unittest.TestCase):
             wait_for(lambda: not self.win._busy and not self.win.scanning)
             self.assertIn("已停止卸载", self.win.status.get_text())
             manager.subprocess.run.assert_not_called()
+
+    def test_running_apt_main_program_behind_a_launcher_prevents_confirmation(self):
+        entry = self.apps[1]
+        binary = self.home / "actual-app"
+        shutil.copy2("/usr/bin/sleep", binary)
+        info = self.home / "var/lib/dpkg/info"
+        info.mkdir(parents=True)
+        (info / "beta.list").write_text(f"/usr/bin/beta-launcher\n{binary}\n")
+        entry.exec_line = "/usr/bin/beta-launcher %U"
+        child = self.start_temporary_program(binary)
+        with patch.object(manager, "preview_apt_removal", return_value=["beta"]), \
+                patch.object(manager.shutil, "which", return_value="/usr/bin/pkexec"):
+            self.win.uninstall(entry)
+            wait_for(lambda: not self.win._busy)
+            self.assertIsNone(self.pending)
+            self.assertIn(str(child.pid), self.win.status.get_text())
+            manager.subprocess.run.assert_not_called()
+            child.terminate()
+            child.wait(timeout=3)
+            self.win.uninstall(entry)
+            wait_for(lambda: self.pending is not None)
+            self.respond(False)
+            manager.subprocess.run.assert_not_called()
+
+    def test_newly_started_related_apt_app_blocks_uninstall_before_pkexec(self):
+        entry, related = self.apps[1:]
+        related.source, related.package = "apt", "beta-extra"
+        program = self.home / "related"
+        shutil.copy2("/usr/bin/sleep", program)
+        info = self.home / "var/lib/dpkg/info"
+        info.mkdir(parents=True)
+        (info / "beta-extra:amd64.list").write_text(f"{program}\n")
+        with patch.object(manager, "preview_apt_removal", return_value=["beta", "beta-extra"]), \
+                patch.object(manager.shutil, "which", return_value="/usr/bin/pkexec"):
+            self.win.uninstall(entry)
+            wait_for(lambda: self.pending is not None)
+            child = self.start_temporary_program(program)
+            self.respond(True)
+            self.assertFalse(self.win.rows[entry.desktop_id].get_sensitive())
+            self.assertFalse(self.win.rows[related.desktop_id].get_sensitive())
+            self.assertTrue(self.win.rows[self.apps[0].desktop_id].get_sensitive())
+            wait_for(lambda: not self.win._busy and not self.win.scanning)
+            self.assertIn("beta-extra", self.win.status.get_text())
+            self.assertIn("仍在运行", self.win.status.get_text())
+            self.assertTrue(self.win.rows[entry.desktop_id].get_sensitive())
+            self.assertIsNone(child.poll())
+            manager.subprocess.run.assert_not_called()
+
+    def test_package_command_success_is_not_proof_of_removal(self):
+        entry = self.apps[1]
+        success = manager.subprocess.CompletedProcess([], 0, "", "")
+        installed = manager.subprocess.CompletedProcess([], 0, "installed ok\n", "")
+        with patch.object(manager, "preview_apt_removal", return_value=["beta"]), \
+                patch.object(manager.subprocess, "run", side_effect=[success, installed]):
+            self.win._execute_uninstall(entry, operations.uninstall_command(entry), ["beta"])
+            wait_for(lambda: not self.win._busy and not self.win.scanning)
+            self.assertIn("未确认卸载", self.win.status.get_text())
+
+    def test_steam_preview_distinguishes_launcher_and_local_client(self):
+        entry = self.apps[1]
+        entry.name, entry.package = "Steam", "steam-launcher"
+        with patch.object(manager, "preview_apt_removal", return_value=[entry.package]), \
+                patch.object(manager.steam_cleanup, "require_stopped"), \
+                patch.object(manager.shutil, "which", return_value="/usr/bin/pkexec"), \
+                patch.object(self.win, "_confirm") as confirm:
+            self.win.uninstall(entry)
+            wait_for(lambda: not self.win._busy)
+            message = confirm.call_args.args[1]
+            self.assertIn("启动器", message)
+            self.assertIn("本地客户端", message)
+            self.assertIn("软件源", message)
+            self.assertIn("purge", confirm.call_args.kwargs["detail"])
+            manager.subprocess.run.assert_not_called()
+
+    def test_steam_running_before_or_after_confirmation_blocks_package_removal(self):
+        entry = self.apps[1]
+        entry.name, entry.package = "Steam", "steam-launcher:amd64"
+        busy = OSError("Steam 仍在运行")
+        with patch.object(manager.steam_cleanup, "require_stopped", side_effect=[busy, None, busy]), \
+                patch.object(manager, "preview_apt_removal", return_value=["steam-launcher"]) as preview, \
+                patch.object(manager.shutil, "which", return_value="/usr/bin/pkexec"):
+            self.win.uninstall(entry)
+            wait_for(lambda: not self.win._busy)
+            self.assertIn("仍在运行", self.win.status.get_text())
+            self.assertIsNone(self.pending)
+            preview.assert_not_called()
+            self.win.uninstall(entry)
+            wait_for(lambda: self.pending is not None)
+            self.respond(True)
+            wait_for(lambda: not self.win._busy and not self.win.scanning)
+            self.assertIn("仍在运行", self.win.status.get_text())
+            manager.subprocess.run.assert_not_called()
+
+    def test_steam_cleanup_needs_separate_confirmation_and_can_be_found_again(self):
+        w = self.win
+        entry = self.apps[1]
+        entry.name, entry.package = "Steam", "steam-launcher"
+        plan = manager.steam_cleanup.SteamRemoval((), 1024 ** 3, 0)
+        def uninstall(*args, **kwargs):
+            self.apps.remove(entry)
+            return manager.subprocess.CompletedProcess([], 0, "", "")
+
+        with patch.object(manager.steam_cleanup, "client_exists", return_value=True), \
+                patch.object(manager.steam_cleanup, "require_stopped"), \
+                patch.object(manager.steam_cleanup, "plan_removal", return_value=plan), \
+                patch.object(manager.steam_cleanup, "trash_steam") as trash, \
+                patch.object(manager, "preview_apt_removal", return_value=[entry.package]), \
+                patch.object(manager, "verify_package_removal", return_value=""), \
+                patch.object(manager.subprocess, "run", side_effect=uninstall):
+            self.assertFalse(w._has_steam_files())
+            w._execute_uninstall(entry, operations.uninstall_command(entry), [entry.package])
+            wait_for(lambda: self.pending is not None and not w.scanning)
+            self.assertIn("清理 Steam 本地文件", self.pending.get_title())
+            self.assertIn("登录信息", self.pending.get_content_area().get_first_child().get_text())
+            self.respond(False)
+            trash.assert_not_called()
+            self.assertTrue(any(item and "Steam" in item[0] for item in w._main_menu()))
+            w.search.set_text("Steam")
+            w._filter()
+            self.assertTrue(w.steam_files.get_visible())
+            w.steam_files.emit("clicked")
+            wait_for(lambda: self.pending is not None)
+            self.respond(True)
+            wait_for(lambda: not w._busy and not w.scanning)
+            trash.assert_called_once_with(self.desktop, plan, purge_config=False)
+            self.assertIn("回收站", w.status.get_text())
+            w.search.set_text("no results")
+            w._filter()
+            self.assertFalse(w.steam_files.get_visible())
+
+    def test_old_steam_configuration_cleanup_requires_a_separate_opt_in(self):
+        plan = manager.steam_cleanup.SteamRemoval((), 32, 0, launcher_config=True)
+        with patch.object(manager.steam_cleanup, "plan_removal", return_value=plan), \
+                patch.object(manager.steam_cleanup, "trash_steam") as trash:
+            for enabled in (False, True):
+                self.win._inspect_steam()
+                wait_for(lambda: self.pending is not None)
+                option = self.pending.get_content_area().get_last_child()
+                self.assertIsInstance(option, Gtk.CheckButton)
+                self.assertFalse(option.get_active())
+                option.set_active(enabled)
+                self.respond(True)
+                wait_for(lambda: not self.win._busy and not self.win.scanning)
+                trash.assert_called_once_with(self.desktop, plan, purge_config=enabled)
+                trash.reset_mock()
+
+    def test_steam_uninstall_failure_or_auth_cancel_does_not_offer_cleanup(self):
+        entry = self.apps[1]
+        entry.name, entry.package = "Steam", "steam-launcher"
+        with patch.object(manager.steam_cleanup, "require_stopped"), \
+                patch.object(manager.steam_cleanup, "client_exists", return_value=True), \
+                patch.object(self.win, "_inspect_steam") as inspect, \
+                patch.object(self.win, "_show_info"), \
+                patch.object(manager, "preview_apt_removal", return_value=[entry.package]), \
+                patch.object(manager, "verify_package_removal") as verify:
+            for result in (126, 100):
+                with patch.object(manager.subprocess, "run",
+                                  return_value=manager.subprocess.CompletedProcess([], result, "", "")):
+                    self.win._execute_uninstall(entry, operations.uninstall_command(entry), [entry.package])
+                    wait_for(lambda: not self.win._busy and not self.win.scanning)
+            verify.assert_not_called()
+            inspect.assert_not_called()
 
 
 if __name__ == "__main__":

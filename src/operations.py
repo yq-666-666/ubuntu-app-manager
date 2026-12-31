@@ -15,6 +15,8 @@ from pathlib import Path
 from gi.repository import Gio, GLib
 
 import cli_tools
+import running_apps
+import store_updates
 from catalog import (
     AppEntry, USER_APPLICATIONS, WebApp, _appimage_entry, _exec_argv, _load_desktop, _owned_file,
     appimage_target, is_managed_appimage,
@@ -250,6 +252,7 @@ def plan_appimage_removal(entry: AppEntry, desktop: Path, *, selected: Path | No
         warning = (warning + f"\n另有 {shared} 个用户菜单入口也使用这个文件。卸载后将无法通过它们启动程序。").strip()
     if not is_managed_appimage(path) or FileVersion.read(path) != image:
         raise OSError("AppImage 文件已改变，请刷新后重新确认")
+    running_apps.require_files_stopped(entry.name, image.path, image=True)
     return AppImageRemoval(image, launcher, shortcut, warning)
 
 
@@ -433,6 +436,15 @@ def open_application(entry: AppEntry, approved: FileVersion | None = None) -> No
         raise ValueError("找不到应用启动器")
 
 
+def _apt_removal_action(package: str) -> str:
+    # Valve 的启动器将软件源作为配置文件安装。仅对此包预演并明确确认清除配置。
+    return "purge" if package.partition(":")[0] == "steam-launcher" else "remove"
+
+
+def apt_removal_command(package: str) -> list[str]:
+    return ["pkexec", "/usr/bin/apt-get", _apt_removal_action(package), "-y", "--", package]
+
+
 def uninstall_command(entry: AppEntry) -> list[str] | None:
     if entry.source == "cli":
         if entry.cli and entry.package == entry.cli.package and entry.cli.uninstall_command:
@@ -442,7 +454,7 @@ def uninstall_command(entry: AppEntry) -> list[str] | None:
     if not package:
         return None
     if entry.source == "apt" and re.fullmatch(r"[a-z0-9][a-z0-9+.-]*(?::[a-z0-9-]+)?", package):
-        return ["pkexec", "/usr/bin/apt-get", "remove", "-y", "--", package]
+        return apt_removal_command(package)
     if entry.source == "snap" and re.fullmatch(r"[a-z0-9][a-z0-9-]*(?:_[a-z0-9]+)?", package):
         return ["pkexec", "/usr/bin/snap", "remove", package]
     if (entry.source == "flatpak" and entry.flatpak_scope in {"user", "system"}
@@ -465,7 +477,11 @@ def trash_cli(tool: cli_tools.CliTool) -> None:
         if version.path.parent.resolve(strict=True) != version.path.parent:
             raise OSError("安装目录已改变，已停止卸载")
 
-    trash_confirmed_files(files, lambda: cli_tools.confirm_tool(tool), before_move)
+    def recheck():
+        cli_tools.confirm_tool(tool)
+        running_apps.require_cli_stopped(tool)
+
+    trash_confirmed_files(files, recheck, before_move)
 
 
 def run_cli_command(tool: cli_tools.CliTool, *, uninstall=False):
@@ -474,6 +490,8 @@ def run_cli_command(tool: cli_tools.CliTool, *, uninstall=False):
     if not command:
         raise ValueError("没有可确认的操作命令")
     cli_tools.confirm_tool(tool)
+    if uninstall:
+        running_apps.require_cli_stopped(tool)
     package = tool.npm
     result = subprocess.run(command, cwd=package.prefix if package else Path.home(),
                             env=package.environment() if package else None,
@@ -486,15 +504,57 @@ def run_cli_command(tool: cli_tools.CliTool, *, uninstall=False):
 
 def preview_apt_removal(package: str) -> list[str]:
     """仅读取 APT 的模拟结果，列出系统准备一并移除的包。"""
+    action = _apt_removal_action(package)
     result = subprocess.run(
-        ["/usr/bin/apt-get", "-s", "remove", "--", package],
+        ["/usr/bin/apt-get", "-s", action, "--", package],
         env={**os.environ, "LC_ALL": "C"}, text=True, errors="replace",
         capture_output=True, timeout=20, check=False,
     )
-    removed = [line.split()[1] for line in result.stdout.splitlines() if line.startswith("Remv ")]
-    if result.returncode or not removed or "essential packages will be removed" in result.stdout:
+    lines = result.stdout.splitlines()
+    requests = [line.split() for line in lines if line.startswith(("Remv ", "Purg "))]
+    removed = [parts[1] for parts in requests if len(parts) >= 2]
+    target = {package, package.partition(":")[0]}
+    if (result.returncode or len(removed) != len(requests) or not target.intersection(removed)
+            or "essential packages will be removed" in result.stdout
+            or any(line.startswith("Inst ") for line in lines)
+            or (action == "purge" and len(removed) != 1)
+            or any(parts[0] != ("Purg" if action == "purge" else "Remv") for parts in requests)):
         raise OSError("无法确认卸载影响，已停止操作。请在系统软件管理器中检查该软件包")
     return removed
+
+
+def apt_removal_state(package: str) -> str:
+    """只接受明确的未安装或仅余配置状态。dpkg 查询失败不能视为未安装。"""
+    try:
+        result = subprocess.run(
+            ["/usr/bin/dpkg-query", "-W", "-f=${db:Status-Status} ${db:Status-Eflag}\\n", "--", package],
+            env={**os.environ, "LC_ALL": "C"}, stdin=subprocess.DEVNULL,
+            text=True, errors="replace", capture_output=True, timeout=8,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise OSError(f"无法读取 {package} 的安装状态") from exc
+    if (result.returncode == 1 and not result.stdout.strip()
+            and result.stderr.strip() == f"dpkg-query: no packages found matching {package}"):
+        return "not-installed"
+    if not result.returncode and not result.stderr.strip():
+        states = set(result.stdout.splitlines())
+        if states and states <= {"config-files ok", "not-installed ok"}:
+            return "config-files" if "config-files ok" in states else "not-installed"
+        if "installed ok" in states:
+            raise OSError(f"软件包 {package} 仍在系统中")
+    raise OSError(f"无法确认 {package} 的安装状态")
+
+
+def verify_package_removal(entry: AppEntry) -> str:
+    """在对应软件源及安装范围内重新查询。返回需要告知用户的剩余配置。"""
+    if entry.source == "apt":
+        if apt_removal_state(entry.package) == "config-files":
+            if _apt_removal_action(entry.package) == "purge":
+                raise OSError("Steam 启动器已移除，但仍有系统配置，请核对 Steam 软件源")
+            return "仍保留系统配置"
+    elif store_updates.store_app_installed(entry.source, entry.package, entry.flatpak_scope):
+        raise OSError(f"软件包 {entry.package} 仍在系统中")
+    return ""
 
 
 def settings_path(filename: str) -> Path:

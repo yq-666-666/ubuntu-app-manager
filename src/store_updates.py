@@ -61,6 +61,8 @@ def _versions(old: str, new: str, old_id: str, new_id: str) -> tuple[str, str]:
 
 def _snap_rows(*args: str) -> dict[str, list[str]]:
     output = _read(_SNAP, *args, "--color=never", "--unicode=never")
+    if args == ("list",) and output.strip() == "No snaps are installed yet. Try 'snap install hello-world'.":
+        return {}
     if args[0] == "refresh" and output.strip() == "All snaps up to date.":
         return {}
     lines = output.splitlines()
@@ -74,6 +76,25 @@ def _snap_rows(*args: str) -> dict[str, list[str]]:
             raise OSError("无法核对 Snap 的软件包和修订号")
         rows[values[0]] = values
     return rows
+
+
+def store_app_installed(source: str, package: str, scope: str | None) -> bool:
+    """卸载后只查询本机，Flatpak 系统版和用户版分别判断。"""
+    if source == "snap" and _SNAP_NAME.fullmatch(package):
+        return package in _snap_rows("list")
+    if source == "flatpak" and scope in {"user", "system"} and _FLATPAK_ID.fullmatch(package):
+        rows = _read(_FLATPAK, "list", "--app", f"--{scope}", "--columns=application").splitlines()
+        if all(_FLATPAK_ID.fullmatch(row) for row in rows):
+            return package in rows
+    raise OSError("无法核对软件包的安装范围")
+
+
+def flatpak_running(package: str) -> bool:
+    """Flatpak 沙盒内的 /app 路径不唯一，按运行实例的应用 ID 核对。"""
+    rows = _read(_FLATPAK, "ps", "--columns=application").splitlines()
+    if any(not _FLATPAK_ID.fullmatch(row) for row in rows):
+        raise OSError("无法核对运行中的 Flatpak 应用，已停止卸载")
+    return package in rows
 
 
 def check_snap(targets: Iterable[UpdateTarget]) -> list[Update]:

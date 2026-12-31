@@ -34,6 +34,7 @@ class WebFixture(unittest.TestCase):
 
         for change in (
             patch.multiple(catalog, HOME=self.root, USER_APPLICATIONS=self.menu, APPLICATION_DIRS=[self.menu]),
+            patch("cli_tools._APT_ROOT", self.root),
             patch.object(catalog, "appimage_dirs", return_value=()),
             patch.dict("os.environ", CHROME_CONFIG_HOME=str(self.root), CHROME_USER_DATA_DIR=""),
             patch.object(operations, "USER_APPLICATIONS", self.menu),

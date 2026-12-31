@@ -8,6 +8,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import catalog
+import cli_tools
+import operations
+import updates
 
 
 class CatalogTests(unittest.TestCase):
@@ -25,6 +28,7 @@ class CatalogTests(unittest.TestCase):
         for directory in [*menus, self.downloads]:
             directory.mkdir(parents=True)
         for change in (
+            patch.object(cli_tools, "_APT_ROOT", self.home),
             patch.multiple(
                 catalog, HOME=self.home, USER_APPLICATIONS=self.local, APPLICATION_DIRS=menus,
                 _INSTALLER=self.home / "installer", _SEED=self.home / "seed",
@@ -44,6 +48,115 @@ class CatalogTests(unittest.TestCase):
             key_file.set_string("Desktop Entry", name, str(value))
         path.write_text(key_file.to_data()[0])
         return path
+
+    def deb_command(self, package="gh", commands=("gh",), *, status="install ok installed",
+                    version="2.4.0+dfsg1-2", extra=()):
+        dpkg = self.home / "var/lib/dpkg"
+        (dpkg / "info").mkdir(parents=True, exist_ok=True)
+        states = self.home / "var/lib/apt/extended_states"
+        states.parent.mkdir(exist_ok=True)
+        states.touch()
+        with (dpkg / "status").open("a") as stream:
+            stream.write(f"Package: {package}\nStatus: {status}\nArchitecture: amd64\n"
+                         f"Priority: optional\nVersion: {version}\n\n")
+        directory = self.home / "usr/bin"
+        directory.mkdir(parents=True, exist_ok=True)
+        contents = []
+        for command in commands:
+            program = directory / command
+            program.write_text("#!/bin/sh\nexit 1\n")
+            program.chmod(0o755)
+            contents.append("/usr/bin/" + command)
+        (dpkg / "info" / (package + ".list")).write_text("\n".join([*contents, *extra]) + "\n")
+        return directory / commands[0]
+
+    def test_manual_apt_cli_is_searchable_and_read_only_after_refresh(self):
+        self.assertFalse(catalog.discover_apps())
+        gh = self.deb_command()
+        entry, = catalog.discover_apps()
+        self.assertEqual((entry.name, entry.source, entry.category), ("GitHub CLI", "cli", "cli"))
+        self.assertEqual((entry.cli.command, entry.cli.path, entry.cli.entrypoint), ("gh", gh, gh))
+        self.assertEqual((entry.cli.manager, entry.package, entry.cli.version),
+                         ("APT / DEB", "gh", "2.4.0+dfsg1-2"))
+        for term in ("gh", "GitHub CLI", "/usr/bin/gh", "gh apt 仅查看"):
+            self.assertTrue(entry.matches(term), term)
+        self.assertFalse(entry.matches("可卸载"))
+        self.assertFalse(entry.matches("可更新"))
+        self.assertIsNone(operations.uninstall_command(entry))
+        self.assertFalse(updates.group_apps([entry]))
+        self.assertFalse(entry.cli.removal_files or entry.cli.update_command)
+        gh.unlink()
+        self.assertFalse(catalog.discover_apps())
+
+    def test_cli_records_are_independent_of_python_apt_and_ignore_continuation_lines(self):
+        self.deb_command()
+        (self.home / "var/lib/dpkg/status").write_bytes(
+            b"Package: gh\r\nStatus: install ok installed\r\nVersion: 2.4.0\r\n"
+            b"Description: CLI\r\n Package: other\r\n Status: deinstall ok config-files")
+        (self.home / "var/lib/apt/extended_states").write_text(
+            "Package: dependency\nAuto-Installed: 1\n\nPackage: gh\nAuto-Installed: 0")
+        with patch.dict("sys.modules", {"apt_pkg": None, "apt": None}):
+            entry, = catalog.discover_apps()
+        self.assertEqual((entry.cli.command, entry.cli.version), ("gh", "2.4.0"))
+
+    def test_apt_cli_uses_package_records_and_excludes_system_and_desktop_entries(self):
+        self.deb_command()
+        self.deb_command("ripgrep", ("rg",), status="hold ok installed")
+        self.deb_command("ffmpeg", ("ffplay", "ffmpeg", "ffprobe"))
+        self.deb_command("stock", ("stock",))
+        self.deb_command("dependency", ("dependency",))
+        self.deb_command("unpacked", ("unpacked",), status="install ok unpacked")
+        self.deb_command("editor", ("editor",), extra=("/usr/share/applications/editor.desktop",))
+        self.deb_command("broken", ("broken",)).chmod(0o644)
+        self.deb_command("redirect", ("redirect",)).unlink()
+        (self.home / "usr/bin/redirect").symlink_to(self.home / "usr/bin/gh")
+        self.deb_command("unlisted", ("unlisted",))
+        (self.home / "var/lib/dpkg/info/unlisted.list").unlink()
+        catalog._INSTALLER.mkdir()
+        (catalog._INSTALLER / "initial-status").write_text("Package: stock\nStatus: install ok installed\n")
+        states = self.home / "var/lib/apt/extended_states"
+        states.write_text("Package: dependency\nArchitecture: amd64\nAuto-Installed: 1\n")
+        apps = catalog.discover_apps()
+        self.assertEqual({(a.cli.command, a.package) for a in apps},
+                         {("gh", "gh"), ("rg", "ripgrep"), ("ffmpeg", "ffmpeg")})
+        states.write_text("Package: gh\nAuto-Installed: 1\n")
+        self.assertEqual({a.cli.command for a in catalog.discover_apps()}, {"dependency", "rg", "ffmpeg"})
+        states.unlink()
+        self.assertFalse(catalog.discover_apps())
+
+    def test_apt_cli_merges_real_aliases_but_keeps_same_named_user_tool_separate(self):
+        gh = self.deb_command()
+        local = self.home / ".local/bin"
+        local.mkdir(parents=True)
+        (local / "mygh").symlink_to(gh)
+        states = self.home / "var/lib/apt/extended_states"
+        states.write_text("Package: gh\nAuto-Installed: 1\n")
+        original, = catalog.discover_apps()
+        states.write_text("")
+        entry, = catalog.discover_apps()
+        self.assertEqual(entry.desktop_id, original.desktop_id)
+        self.assertEqual(set(entry.cli.aliases), {"mygh", "gh"})
+        self.assertEqual(entry.cli.manager, "APT / DEB")
+        (local / "gh").touch(mode=0o755)
+        commands = {e.cli.path: e for e in catalog.discover_apps()}
+        self.assertEqual(set(commands), {gh, local / "gh"})
+        self.assertEqual(commands[gh].package, "gh")
+        self.assertIsNone(commands[local / "gh"].package)
+        self.assertNotEqual(commands[gh].desktop_id, commands[local / "gh"].desktop_id)
+
+    def test_bad_apt_records_do_not_hide_user_commands_or_authorize_another_path(self):
+        self.deb_command()
+        local = self.home / ".local/bin"
+        local.mkdir(parents=True)
+        (local / "demo").touch(mode=0o755)
+        info = self.home / "var/lib/dpkg/info/gh.list"
+        info.write_text("/usr/bin/../../.local/bin/demo\n")
+        entry, = catalog.discover_apps()
+        self.assertEqual(entry.name, "demo")
+        self.assertIsNone(entry.package)
+        info.write_text("/usr/bin/gh\n")
+        (self.home / "var/lib/apt/extended_states").write_text("corrupt record\n")
+        self.assertEqual(catalog.discover_apps(), [entry])
 
     def test_local_files_and_hidden_overrides_take_priority(self):
         self.launcher(self.local / "example.desktop", Name="用户版本")

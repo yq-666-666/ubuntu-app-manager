@@ -17,23 +17,28 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
+import running_apps
+import self_update
+import steam_cleanup
 from app_info import APPLICATION_ID, PROJECT_URL, VERSION
 from catalog import APPLICATION_DIRS, AppEntry, _exec_argv, appimage_dirs, discover_apps
+from cli_tools import apt_record_paths
 from background_browser import BrowserInUse, browser_in_use
 from browser_window import supports_window_control
 from web_uninstall import uninstall_web_app
 from local_apps import LocalRemoval, local_app_candidate, plan_local_removal, trash_local_app
 from operations import (
-    DesktopIndex, FileVersion, appimage_approval, appimage_selection_target, create_shortcut,
+    DesktopIndex, FileVersion, appimage_approval, appimage_selection_target, apt_removal_command, create_shortcut,
     desktop_directory, integrate_appimage, launcher_path, load_categories, load_favorites, load_view,
     open_application, plan_appimage_removal, plan_web_removal, preview_apt_removal,
     save_categories, save_favorites, save_view,
     run_cli_command, standard_web_launcher, trash_appimage, trash_cli, trash_shortcut,
-    trash_web_launchers, uninstall_command, web_browser_command, web_resources_missing,
+    trash_web_launchers, uninstall_command, verify_package_removal, web_browser_command, web_resources_missing,
 )
 
 from ui_widgets import HERE, ICON, WindowMenus, accessible, action_button, app_icon, box, image_for, label, symbol
 from deb_view import DebPanel
+from storage_view import StoragePanel
 from update_view import UpdatePanel
 from updates import target_for
 
@@ -55,12 +60,14 @@ SECTIONS = {
     "missing": ("未在桌面", "list-add"),
     "updates": ("应用更新", "software-update-available"),
     "deb": ("安装 DEB", "folder-download"),
+    "storage": ("存储空间", "drive-harddisk"),
 }
 SECTION_HINTS = {
     "personal": "装好 Ubuntu 后添加的图形应用，包括随其他软件安装的工具和来源未明的应用。可在“…”中调整分类。",
     "system": "按本机初装清单和预装 Snap 识别。缺少记录时会参考已装桌面的默认组件。可在“…”中调整分类。",
-    "cli": "用户目录中的命令行工具和别名  Ctrl+7",
+    "cli": "用户命令和通过 APT 手动安装的命令行工具  Ctrl+7",
     "all": "包括自己安装的应用、系统自带的应用和命令行工具  Ctrl+1",
+    "storage": "查看磁盘占用、隐藏目录分布、大文件与分级清理建议  Ctrl+8",
 }
 SORTS = ("名称 A–Z", "名称 Z–A", "最近更新")
 ERRORS = (OSError, GLib.Error, ValueError)
@@ -69,7 +76,7 @@ SHORTCUTS = (
     ("刷新当前列表", "F5"), ("全选当前结果", "Ctrl + Shift + A"),
     ("关闭菜单、清空搜索或取消选择", "Esc"), ("全部应用 / 收藏 / 桌面 / 网页应用", "Ctrl + 1 / 2 / 3 / 4"),
     ("应用更新", "Ctrl + 5"), ("安装 DEB", "Ctrl + 6"), ("命令行工具", "Ctrl + 7"),
-    ("选择 DEB 安装包", "Ctrl + O"),
+    ("存储空间", "Ctrl + 8"), ("选择 DEB 安装包", "Ctrl + O"),
     ("切换列表和网格", "Ctrl + G"), ("打开桌面文件夹", "Ctrl + D"),
 )
 
@@ -81,6 +88,11 @@ def desktop_shortcut_path(entry: AppEntry) -> Path:
 def create_desktop_shortcut(entry: AppEntry) -> Path:
     create_shortcut(entry, desktop_directory())
     return desktop_shortcut_path(entry)
+
+
+def _exact_match(entry: AppEntry, term: str) -> bool:
+    return entry.name.casefold() == term or bool(
+        entry.cli and any(name.casefold() == term for name in entry.cli.aliases))
 
 
 def subtitle(entry: AppEntry) -> str:
@@ -431,11 +443,15 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         self._busy = set()
         self._appimage_job = None
         self._local_job = None
+        self._package_job = None
         self._cli_job = None
         self._appimage_chooser = None
         self._web_job = None
         self._web_watch = 0
         self._web_failure = None
+        self._self_update_timer = 0
+        self._self_update_checking = False
+        self._self_update_release: self_update.SelfRelease | None = None
         self.overlay = Gtk.Overlay()
         self.menus = WindowMenus(self, self.overlay)
         self._install_css()
@@ -449,11 +465,18 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         self.refresh(background=async_load)
         if async_load:
             self._deb_watch_idle = GLib.idle_add(self._start_deb_watch)
+            self._self_update_timer = GLib.timeout_add_seconds(2, self._auto_check_self_update)
 
     def _start_deb_watch(self):
         self._deb_watch_idle = 0
         if not self.disposed:
             self.debs.watch()
+        return GLib.SOURCE_REMOVE
+
+    def _auto_check_self_update(self):
+        self._self_update_timer = 0
+        if not self.disposed:
+            self.check_self_update(manual=False)
         return GLib.SOURCE_REMOVE
 
     def _install_css(self):
@@ -564,8 +587,11 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         toolbar.append(self.updates.tools)
         self.debs = DebPanel(self)
         toolbar.append(self.debs.tools)
+        self.storage = StoragePanel(self)
+        toolbar.append(self.storage.tools)
         main.append(toolbar)
         self._build_web_status(main)
+        self._build_self_update_banner(main)
 
         self.column_bar = box(10, css="column-bar")
         self.select_all = Gtk.CheckButton(valign=Gtk.Align.CENTER)
@@ -597,6 +623,7 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         self.grid_scroller = self._page(self.grid, "grid")
         self.pages.add_named(self.updates, "updates")
         self.pages.add_named(self.debs, "deb")
+        self.pages.add_named(self.storage, "storage")
         self._build_empty()
         self._build_batch_bar(main)
         self._build_toast()
@@ -627,25 +654,26 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         main.append(self.web_status)
 
     def _build_sidebar(self):
-        nav = box(2, vertical=True, css="nav")
+        nav = box(1, vertical=True, css="nav")
         scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         scroll.set_child(nav)
         self.sidebar.append(scroll)
         self.nav_buttons = {}
         self.nav_counts = {}
-        for key, (name, icon) in {**SECTIONS, **SOURCES}.items():
-            if key == "starred":
-                nav.append(Gtk.Separator(margin_top=6, margin_bottom=6))
-            if key == "apt":
-                nav.append(Gtk.Separator(margin_top=10, margin_bottom=9))
-                nav.append(label("安装来源", "nav-section"))
+        groups = (
+            ("应用库", ("personal", "system", "cli", "all")),
+            ("桌面与收藏", ("starred", "desktop", "missing")),
+            ("维护与清理", ("updates", "deb", "storage")),
+        )
+
+        def make_nav_button(key, name, icon):
             button = Gtk.ToggleButton()
             if self.nav_buttons:
                 button.set_group(self.nav_buttons["personal"])
             button.add_css_class("nav-item")
-            row = box(11)
-            row.append(symbol(icon, 17))
-            row.append(label(name, expand=True))
+            row = box(10)
+            row.append(symbol(icon, 16))
+            row.append(label(name, expand=True, truncate=True))
             self.nav_counts[key] = label("0", "nav-count", align=1)
             self.nav_counts[key].set_valign(Gtk.Align.CENTER)
             row.append(self.nav_counts[key])
@@ -655,18 +683,59 @@ class AppManagerWindow(Gtk.ApplicationWindow):
             if key in SECTION_HINTS:
                 button.set_tooltip_text(SECTION_HINTS[key])
             self.nav_buttons[key] = button
-            nav.append(button)
+            return button
+
+        for idx, (section_title, keys) in enumerate(groups):
+            heading = label(section_title, "nav-section")
+            if idx == 0:
+                heading.add_css_class("first")
+            nav.append(heading)
+            for key in keys:
+                name, icon = SECTIONS[key]
+                nav.append(make_nav_button(key, name, icon))
+
+        # 安装来源分组支持折叠收起，保持左侧栏清爽且首屏不裁切顶部条目。
+        sources_toggle = Gtk.ToggleButton(active=True)
+        sources_toggle.add_css_class("nav-section-toggle")
+        toggle_row = box(6)
+        toggle_row.append(label("安装来源", "nav-section-label", expand=True))
+        self._sources_arrow = symbol("pan-down", 13)
+        toggle_row.append(self._sources_arrow)
+        sources_toggle.set_child(toggle_row)
+        accessible(sources_toggle, "展开或收起安装来源列表")
+        nav.append(sources_toggle)
+
+        self._sources_revealer = Gtk.Revealer(
+            reveal_child=True,
+            transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN,
+            transition_duration=140,
+        )
+        sources_box = box(1, vertical=True)
+        for key, (name, icon) in SOURCES.items():
+            sources_box.append(make_nav_button(key, name, icon))
+        self._sources_revealer.set_child(sources_box)
+        nav.append(self._sources_revealer)
+
+        def on_sources_toggle(btn):
+            opened = btn.get_active()
+            self._sources_revealer.set_reveal_child(opened)
+            self._sources_arrow.set_from_icon_name("pan-down-symbolic" if opened else "pan-end-symbolic")
+
+        sources_toggle.connect("toggled", on_sources_toggle)
         self.nav_buttons[self.view].set_active(True)
-        footer = box(2, vertical=True, css="nav-footer")
-        for title, icon, func in (("桌面文件夹", "folder-open", self.open_desktop),
-                                  ("键盘快捷键", "preferences-desktop-keyboard", self._show_shortcuts)):
-            button = action_button("", func, "nav-item")
-            line = box(11)
-            line.append(symbol(icon, 17))
-            line.append(label(title, expand=True))
-            if icon == "folder-open":
-                line.append(symbol("external-link", 13))
-                button.set_tooltip_text(str(desktop_directory()))
+
+        # 底部常用入口改为紧凑双栏，释放纵向空间并减少视觉堆叠。
+        footer = box(6, css="nav-footer")
+        footer.set_homogeneous(True)
+        for title, icon, func, tip in (
+            ("桌面文件夹", "folder-open", self.open_desktop, str(desktop_directory())),
+            ("快捷键", "preferences-desktop-keyboard", self._show_shortcuts, "查看键盘快捷键  F1"),
+        ):
+            button = action_button("", func, "nav-footer-btn", tooltip=tip)
+            line = box(6)
+            line.set_halign(Gtk.Align.CENTER)
+            line.append(symbol(icon, 15))
+            line.append(label(title, truncate=True))
             button.set_child(line)
             footer.append(button)
         self.sidebar.append(footer)
@@ -691,6 +760,9 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         self.empty_detail.set_justify(Gtk.Justification.CENTER)
         empty.append(self.empty_title)
         empty.append(self.empty_detail)
+        self.steam_files = action_button("检查 Steam 本地文件…", self._inspect_steam, "outline")
+        self.steam_files.set_halign(Gtk.Align.CENTER)
+        empty.append(self.steam_files)
         self.reset = action_button("查看全部应用", self._reset_view, "primary")
         self.reset.set_halign(Gtk.Align.CENTER)
         self.reset.set_margin_top(9)
@@ -746,6 +818,7 @@ class AppManagerWindow(Gtk.ApplicationWindow):
             "updates": (lambda: self.select_view("updates"), ["<Control>5"]),
             "deb": (lambda: self.select_view("deb"), ["<Control>6"]),
             "cli": (lambda: self.select_view("cli"), ["<Control>7"]),
+            "storage": (lambda: self.select_view("storage"), ["<Control>8"]),
             "open-deb": (self.debs.choose, ["<Control>o"]),
             "select-visible": (self._select_visible, ["<Control><Shift>a"]),
             "shortcuts": (self._show_shortcuts, ["<Control>question", "F1"]),
@@ -821,7 +894,9 @@ class AppManagerWindow(Gtk.ApplicationWindow):
             self.search.set_text("")
         elif self.view == "updates" and self.updates.selected:
             self.updates.clear_selection()
-        elif self.view not in ("updates", "deb") and self.selected_ids:
+        elif self.view == "storage" and self.storage.selected_ids:
+            self.storage.clear_selection()
+        elif self.view not in ("updates", "deb", "storage") and self.selected_ids:
             self.clear_selection()
         else:
             self._dismiss()
@@ -838,8 +913,7 @@ class AppManagerWindow(Gtk.ApplicationWindow):
             return
         if not term or not self.shown:
             return
-        exact = [e for e in self.shown if e.name.casefold() == term or
-                 (e.cli and term in (name.casefold() for name in e.cli.aliases))]
+        exact = [e for e in self.shown if _exact_match(e, term)]
         if len(self.shown) == 1 or len(exact) == 1:
             self.launch(exact[0] if exact else self.shown[0])
         else:
@@ -866,6 +940,8 @@ class AppManagerWindow(Gtk.ApplicationWindow):
             self.updates.check(force=True)
         elif self.view == "deb":
             self.debs.scan()
+        elif self.view == "storage":
+            self.storage.scan()
         else:
             self.refresh()
 
@@ -875,10 +951,12 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         self.select_view("updates")
 
     def select_view(self, view):
-        switching_deb = (self.view == "deb") != (view == "deb")
+        switching_panel = (self.view in ("deb", "storage")) != (view in ("deb", "storage")) or (
+            self.view in ("deb", "storage") and self.view != view
+        )
         leaving_target = self.view == "updates" and view != "updates" and self.updates.focus_target
         self.view = view
-        if switching_deb or leaving_target:
+        if switching_panel or leaving_target:
             self.search.set_text("")
         self.nav_buttons[view].set_active(True)
         self._filter(reset_scroll=True)
@@ -886,6 +964,8 @@ class AppManagerWindow(Gtk.ApplicationWindow):
             self.updates.open()
         elif view == "deb":
             self.debs.scan()
+        elif view == "storage":
+            self.storage.open()
 
     def _set_sort(self, index):
         self.sort_index = index
@@ -897,7 +977,7 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         self._filter(reset_scroll=True)
 
     def set_grid(self, enabled):
-        if enabled == self.grid_mode or self.view in ("updates", "deb"):
+        if enabled == self.grid_mode or self.view in ("updates", "deb", "storage"):
             return
         self.grid_mode = enabled
         self._save_layout()
@@ -1020,6 +1100,8 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         if watch_catalog:
             sources = [(path, ".desktop") for path in APPLICATION_DIRS]
             sources.extend((path, ".appimage") for path in appimage_dirs())
+            # 纯命令行包没有菜单变化。监视父目录也能捕获 dpkg 原子替换状态文件。
+            sources.extend((path.parent, path.name) for path in apt_record_paths())
             for directory, suffix in sources:
                 if not directory.is_dir():
                     continue
@@ -1064,6 +1146,9 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         if self.updates.applying:
             self._toast("更新正在进行，请完成后再关闭管家")
             return True
+        if self.storage.busy:
+            self._toast("正在清理存储空间，请完成后再关闭管家")
+            return True
         if self._web_uninstalling:
             self._toast("正在核对网页应用的卸载结果，请稍后再关闭")
             return True
@@ -1071,7 +1156,10 @@ class AppManagerWindow(Gtk.ApplicationWindow):
             self._toast("正在将 AppImage 移到回收站，请稍后再关闭")
             return True
         if self._local_job is not None:
-            self._toast("正在将手动安装应用移到回收站，请稍后再关闭")
+            self._toast("正在将本地文件移到回收站，请稍后再关闭")
+            return True
+        if self._package_job is not None:
+            self._toast("正在卸载或核对软件包，请稍后再关闭")
             return True
         if self._cli_job is not None:
             self._toast("正在处理命令行工具，请完成后再关闭")
@@ -1084,15 +1172,16 @@ class AppManagerWindow(Gtk.ApplicationWindow):
             self._appimage_chooser.destroy()
         self.debs.dispose()
         self.updates.dispose()
+        self.storage.dispose()
         if self.desktop_monitor:
             self.desktop_monitor.cancel()
         for monitor in self.catalog_monitors:
             monitor.cancel()
         for source in (self._desktop_watch, self._refresh_watch, self._toast_watch,
-                       self._render_idle, self._deb_watch_idle):
+                       self._render_idle, self._deb_watch_idle, self._self_update_timer):
             if source:
                 GLib.source_remove(source)
-        self._render_idle = self._deb_watch_idle = 0
+        self._render_idle = self._deb_watch_idle = self._self_update_timer = 0
         self._render_queue.clear()
         self.theme.disconnect(self._theme_signal)
         self.theme.disconnect(self._dark_signal)
@@ -1133,7 +1222,7 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         self.scanning = True
         self.refresh_button.set_sensitive(False)
         self.refresh_button.set_child(Gtk.Spinner(spinning=True))
-        if not self.apps and self.view != "deb":
+        if not self.apps and self.view not in ("deb", "storage"):
             self.pages.set_visible_child_name("loading")
         def scan():
             apps = discover_apps()
@@ -1220,25 +1309,33 @@ class AppManagerWindow(Gtk.ApplicationWindow):
             if key == "updates":
                 self.updates.update_badge()
                 continue
+            if key == "storage":
+                self.storage.update_badge()
+                continue
             count.set_text(str(counts[key]))
             self.nav_buttons[key].set_visible(key in SECTIONS or key == "web" or counts[key] > 0)
 
     def _filter(self, *, reset_scroll=False):
-        if self.scanning and not self.apps and self.view != "deb":
+        if self.scanning and not self.apps and self.view not in ("deb", "storage"):
             return
         self.menus.close()
         self._counts()
         text = self.search.get_text().strip()
-        panel = {"updates": self.updates, "deb": self.debs}.get(self.view)
+        panel = {"updates": self.updates, "deb": self.debs, "storage": self.storage}.get(self.view)
         self.order.set_visible(panel is None)
         self.view_switch.set_visible(panel is None)
         self.updates.tools.set_visible(self.view == "updates")
         self.debs.tools.set_visible(self.view == "deb")
-        hint = {"deb": "搜索安装包文件名", "cli": "搜索命令、别名或包名"}.get(self.view, "搜索应用、包名或来源")
+        self.storage.tools.set_visible(self.view == "storage")
+        hint = {
+            "deb": "搜索安装包文件名",
+            "cli": "搜索命令、别名或包名",
+            "storage": "搜索清理项、目录名、大文件或应用",
+        }.get(self.view, "搜索应用、包名或来源")
         if self.search.props.placeholder_text != hint:
             self.search.props.placeholder_text = hint
             self.search.update_property([Gtk.AccessibleProperty.LABEL], [hint])
-        refresh = {"updates": "重新检查应用更新", "deb": "刷新安装包列表"}
+        refresh = {"updates": "重新检查应用更新", "deb": "刷新安装包列表", "storage": "重新扫描存储空间"}
         accessible(self.refresh_button, refresh.get(self.view, "刷新应用列表") + "  F5")
         if panel is not None:
             self._cancel_render()
@@ -1251,15 +1348,18 @@ class AppManagerWindow(Gtk.ApplicationWindow):
             panel.filter(text, reset_scroll)
             return
         self.count.set_visible(True)
+        term = text.casefold()
         shown = [entry for entry in self.apps if self._matches_view(entry) and entry.matches(text)]
+        if term and self.view == "personal":
+            # 首页也能直接搜到完整的命令或别名，浏览和模糊搜索仍限于图形应用。
+            shown.extend(e for e in self.apps if e.cli and _exact_match(e, term))
         if self.sort_index == 2:
             shown.sort(key=lambda e: -self.states[e.desktop_id].modified)
         else:
             shown.sort(key=lambda e: (e.name.casefold(), e.desktop_id), reverse=self.sort_index == 1)
         if text:
-            # 名称精确匹配优先，再按名称前缀和其他字段排列。
-            term = text.casefold()
-            shown.sort(key=lambda e: (e.name.casefold() != term, not e.name.casefold().startswith(term)))
+            # 名称、命令或别名精确匹配优先，和回车时的选择保持一致。
+            shown.sort(key=lambda e: (not _exact_match(e, term), not e.name.casefold().startswith(term)))
         self.shown = shown
         self.ranks = {entry.desktop_id: position for position, entry in enumerate(shown)}
         current = SECTIONS.get(self.view) or SOURCES[self.view]
@@ -1290,7 +1390,13 @@ class AppManagerWindow(Gtk.ApplicationWindow):
 
     def _show_empty(self, text, section):
         self.reset.set_label("查看全部应用")
-        if text:
+        steam = (text.casefold() in {"steam", "steam-launcher", "steam-installer"}
+                 and self._has_steam_files())
+        self.steam_files.set_visible(steam)
+        if steam:
+            icon, title = "folder", "找到了 Steam 本地文件"
+            detail = "列表中没有 Steam 启动器。可以检查本地客户端、配置和快捷方式。"
+        elif text:
             icon, title = "edit-find", "没有找到匹配的应用"
             elsewhere = sum(e.matches(text) for e in self.apps) if self.view != "all" else 0
             if elsewhere:
@@ -1312,7 +1418,7 @@ class AppManagerWindow(Gtk.ApplicationWindow):
             detail = "从 Chrome 或 Edge 安装到应用菜单的网页应用会显示在这里。"
         elif self.view == "cli":
             icon, title = "utilities-terminal", "暂未找到命令行工具"
-            detail = "会扫描用户命令目录和 npm 全局包。安装后按 F5 刷新。"
+            detail = "会扫描用户命令目录、npm 全局包和手动安装的 APT 工具。安装后按 F5 刷新。"
         elif self.view == "personal":
             icon, title = "user-home", "暂无后装的图形应用"
             detail = "命令行工具和系统自带的应用可以在左侧分类中查看。"
@@ -1353,7 +1459,7 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         self.bulk_remove.set_label(f"移出桌面 ({remove})")
         self.bulk_add.set_sensitive(add > 0)
         self.bulk_remove.set_sensitive(remove > 0)
-        reveal = total > 0 and self.view not in ("updates", "deb", "cli")
+        reveal = total > 0 and self.view not in ("updates", "deb", "cli", "storage")
         self.batch.set_reveal_child(reveal)
         self.toast.set_margin_bottom(83 if reveal else 22)
 
@@ -1369,6 +1475,8 @@ class AppManagerWindow(Gtk.ApplicationWindow):
     def _select_visible(self):
         if self.view == "updates":
             self.updates.toggle_all()
+        elif self.view == "storage":
+            self.storage.select_all_safe()
         elif self.view != "deb" and self.select_all.get_sensitive():
             self.select_all.set_active(not self.select_all.get_active())
 
@@ -1438,8 +1546,11 @@ class AppManagerWindow(Gtk.ApplicationWindow):
             return
         self._prepare_shortcuts(targets, batch=True)
 
-    def _confirm(self, title, message, confirm, callback, *, detail="", destructive=False, on_cancel=None):
+    def _confirm(self, title, message, confirm, callback, *, detail="", destructive=False, on_cancel=None,
+                 extra=None):
         dialog = ConfirmDialog(self, title, message, confirm, detail=detail, destructive=destructive)
+        if extra is not None:
+            dialog.get_content_area().append(extra)
 
         def respond(widget, response):
             widget.destroy()
@@ -1646,13 +1757,19 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         ]
 
     def _main_menu(self):
-        return [
+        items = [
             ("刷新应用列表", "view-refresh", self.refresh),
             ("应用更新", "software-update-available", lambda: self.select_view("updates")),
+            ("存储空间管理", "drive-harddisk", lambda: self.select_view("storage")),
             ("安装 DEB 文件…", "folder-download", self.debs.choose),
+        ]
+        if self._has_steam_files():
+            items.append(("检查 Steam 本地文件…", "folder", self._inspect_steam))
+        return items + [
             ("打开桌面文件夹", "folder-open", self.open_desktop),
             ("键盘快捷键", "preferences-desktop-keyboard", self._show_shortcuts),
             None,
+            ("检查应用管家更新", "software-update-available", lambda: self.check_self_update(manual=True)),
             ("关于应用管家", "help-about", self._about),
         ]
 
@@ -1873,9 +1990,139 @@ class AppManagerWindow(Gtk.ApplicationWindow):
                                  website=PROJECT_URL, website_label="项目主页与源代码",
                                  license_type=Gtk.License.MIT_X11,
                                  copyright="© 2026 yq-666-666 and Ubuntu App Manager contributors",
-                                 comments="安装、更新和卸载应用，管理桌面快捷方式。",
+                                 comments="安装、更新和卸载应用，管理桌面快捷方式与存储空间。",
                                  logo=Gdk.Texture.new_from_filename(str(HERE / (ICON + ".svg"))))
         dialog.present()
+
+    def _build_self_update_banner(self, main):
+        self.self_update_bar = Gtk.Revealer(
+            transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN,
+            reveal_child=False,
+        )
+        inner = box(10, css="self-update-banner")
+        inner.append(symbol("software-update-available", 17))
+        self.self_update_label = label("", expand=True, truncate=True)
+        inner.append(self.self_update_label)
+        self.self_update_primary = action_button("查看与升级", self._open_self_update_action, "open-action")
+        inner.append(self.self_update_primary)
+        inner.append(action_button("忽略此版本", self._dismiss_self_update, "quiet"))
+        self.self_update_bar.set_child(inner)
+        main.append(self.self_update_bar)
+
+    def _self_deb_entry(self) -> AppEntry | None:
+        return next(
+            (e for e in self.apps if e.source == "apt" and e.package == "ubuntu-app-manager"),
+            None,
+        )
+
+    def check_self_update(self, *, manual: bool = False):
+        if self._self_update_checking:
+            if manual:
+                self._toast("正在检查应用管家更新…")
+            return
+        self._self_update_checking = True
+        if manual:
+            self._toast("正在连接 GitHub 检查应用管家新版本…")
+
+        def done(result: self_update.SelfUpdateResult | None, error: Exception | None):
+            self._self_update_checking = False
+            if self.disposed:
+                return
+            if error or result is None or result.error:
+                if manual:
+                    self._toast("暂时无法连接 GitHub 检查更新，请稍后再试", error=True)
+                return
+            if result.has_update and result.latest is not None:
+                rel = result.latest
+                self._self_update_release = rel
+                if manual or not result.dismissed:
+                    self.self_update_label.set_text(f"应用管家有新版本 {rel.tag}（当前 v{result.current}）")
+                    use_deb = self_update.is_deb_installation() and self._self_deb_entry() is not None
+                    self.self_update_primary.set_label("前往一键更新" if use_deb else "查看与升级")
+                    self.self_update_bar.set_reveal_child(True)
+                if manual:
+                    self._show_self_update_dialog(rel)
+            else:
+                self._self_update_release = None
+                self.self_update_bar.set_reveal_child(False)
+                if manual:
+                    self._toast(f"应用管家已是最新版本（v{result.current}）")
+
+        self._background(lambda: self_update.check_for_update(force=manual), done)
+
+    def _dismiss_self_update(self):
+        rel = self._self_update_release
+        if rel is not None:
+            self_update.dismiss_version(rel.version)
+        self.self_update_bar.set_reveal_child(False)
+
+    def _open_self_update_action(self):
+        rel = self._self_update_release
+        if rel is None:
+            return
+        if self_update.is_deb_installation():
+            entry = self._self_deb_entry()
+            if entry is not None:
+                self.self_update_bar.set_reveal_child(False)
+                self._show_updates_for(entry)
+                return
+        self._show_self_update_dialog(rel)
+
+    def _show_self_update_dialog(self, rel: self_update.SelfRelease):
+        dialog = self._info_dialog(f"发现新版本 {rel.tag}")
+        area = dialog.get_content_area()
+        summary = label(f"当前版本：v{VERSION}  →  最新版本：{rel.tag}", "app-name")
+        area.append(summary)
+        if self_update.is_deb_installation():
+            how = ("你是通过 DEB 安装的：可直接前往「应用更新」一键下载并核对升级，"
+                   "也可以在 GitHub 发布页手动下载 .deb 安装包。")
+        else:
+            how = ("你当前是本地/源码安装：可以在 GitHub 发布页下载最新 .deb 后拖进左侧「安装 DEB」覆盖升级，"
+                   "或者在源码目录运行 git pull && ./install.sh。")
+        how_lbl = label(how, "secondary")
+        how_lbl.set_wrap(True)
+        how_lbl.set_max_width_chars(46)
+        area.append(how_lbl)
+
+        if rel.notes:
+            scroller = Gtk.ScrolledWindow(propagate_natural_height=True, max_content_height=220)
+            scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            scroller.add_css_class("details-scroll")
+            notes_lbl = label(rel.notes, "details-text")
+            notes_lbl.set_wrap(True)
+            notes_lbl.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            notes_lbl.set_selectable(True)
+            scroller.set_child(notes_lbl)
+            area.append(scroller)
+
+        btn_row = box(8)
+        btn_row.set_halign(Gtk.Align.END)
+        if not self_update.is_deb_installation():
+            def copy_cmd():
+                self.get_clipboard().set("git pull && ./install.sh")
+                self._toast("已复制升级命令：git pull && ./install.sh")
+            btn_row.append(action_button("复制源码升级命令", copy_cmd, "outline"))
+        if rel.deb_url:
+            btn_row.append(action_button(
+                "下载 DEB 安装包",
+                lambda: self._open_uri(rel.deb_url),
+                "outline",
+                tooltip=rel.deb_name or rel.deb_url,
+            ))
+        btn_row.append(action_button(
+            "打开 GitHub 发布页",
+            lambda: self._open_uri(rel.release_url),
+            "primary",
+            tooltip=rel.release_url,
+        ))
+        area.append(btn_row)
+        dialog.present()
+
+    def _open_uri(self, url: str):
+        try:
+            Gio.AppInfo.launch_default_for_uri(url, None)
+        except GLib.Error as exc:
+            self._toast(f"无法打开链接：{exc}", error=True)
 
     def _uninstall_help(self, entry):
         if entry.cli:
@@ -1996,6 +2243,7 @@ class AppManagerWindow(Gtk.ApplicationWindow):
 
     def _removal_pending(self, key):
         return (self._appimage_job == key or self._local_job == key or self._cli_job == key
+                or (self._package_job is not None and key in self._package_job)
                 or (self._web_job is not None and self._web_job[0].desktop_id == key))
 
     def _show_web_status(self, entry, title, detail, *, waiting=False, failure=False):
@@ -2173,14 +2421,32 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         chooser.connect("response", response)
         chooser.show()
 
-    def _confirm_appimage_removal(self, entry, *, selected=None):
-        try:
-            plan = plan_appimage_removal(entry, desktop_directory(), selected=selected)
-        except ERRORS as error:
-            self._toast(f"无法确认卸载范围，{error}", error=True)
-            self.refresh()
+    def _preview_uninstall(self, entry, check, present):
+        if self._busy or self.debs.busy or self.updates.busy or entry not in self.apps:
+            self._toast("应用状态已变化，请稍后重新确认", error=True)
             return
-        message = (f"请先退出应用。下列 {len(plan.files)} 个文件将移到回收站，"
+        self._busy.add(entry.desktop_id)
+        self._toast("正在检查运行状态和卸载范围…")
+
+        def checked(result, error):
+            self._busy.discard(entry.desktop_id)
+            self._dismiss()
+            if error:
+                self._toast(str(error), error=True, until_active=True)
+            elif entry not in self.apps:
+                self._toast("应用状态已变化，请重新确认", error=True)
+            else:
+                present(result)
+
+        self._background(check, checked)
+
+    def _confirm_appimage_removal(self, entry, *, selected=None):
+        desktop = desktop_directory()
+        self._preview_uninstall(entry, lambda: plan_appimage_removal(entry, desktop, selected=selected),
+                                lambda plan: self._show_appimage_removal(entry, plan))
+
+    def _show_appimage_removal(self, entry, plan):
+        message = (f"下列 {len(plan.files)} 个文件将移到回收站，"
                    f"其中包括 AppImage 程序本体（{GLib.format_size(plan.image.size)}）。"
                    "个人配置和数据会保留。")
         if plan.warning:
@@ -2213,13 +2479,12 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         self._background(lambda: trash_appimage(entry, desktop, plan), finished, keep_alive=True)
 
     def _confirm_local_removal(self, entry):
-        try:
-            plan = plan_local_removal(entry, desktop_directory())
-        except ERRORS as error:
-            self._toast(f"无法确认卸载范围，{error}", error=True)
-            self.refresh()
-            return
-        message = (f"请先退出应用。下列 {len(plan.files)} 个项目将移到回收站。"
+        desktop = desktop_directory()
+        self._preview_uninstall(entry, lambda: plan_local_removal(entry, desktop),
+                                lambda plan: self._show_local_removal(entry, plan))
+
+    def _show_local_removal(self, entry, plan):
+        message = (f"下列 {len(plan.files)} 个项目将移到回收站。"
                    "个人配置、聊天记录和文档不会删除。")
         if plan.warning:
             message += "\n" + plan.warning
@@ -2250,6 +2515,63 @@ class AppManagerWindow(Gtk.ApplicationWindow):
         self._background(lambda: trash_local_app(entry, desktop_directory(), plan),
                          finished, keep_alive=True)
 
+    def _has_steam_files(self):
+        return steam_cleanup.client_exists() and not any(steam_cleanup.is_launcher(e) for e in self.apps)
+
+    def _inspect_steam(self):
+        if self._busy or self.debs.busy or self.updates.busy:
+            self._toast("请等待当前操作完成后再检查 Steam")
+            return
+        self._busy.add("steam-cleanup")
+        self._toast("正在检查 Steam 客户端和游戏库…")
+        desktop = desktop_directory()
+
+        def checked(plan, error):
+            self._busy.discard("steam-cleanup")
+            self._dismiss()
+            if error:
+                self._show_info("已保留 Steam 本地文件", str(error))
+                return
+            size = GLib.format_size_full(plan.size, GLib.FormatSizeFlags.IEC_UNITS)
+            message = (f"Steam 启动器已移除。本地客户端和配置约占 {size}。\n"
+                       "将把下列目录及其中的全部文件移到回收站，包括登录信息、设置和本地用户数据。"
+                       "取消会保留这些文件。")
+            detail = "\n\n".join(f"{label}\n{version.path}" for label, version in plan.files)
+            purge = None
+            if plan.launcher_config:
+                purge = Gtk.CheckButton(label="同时清除启动器遗留的系统配置及软件源（需授权）")
+                detail = ("系统配置不会移到回收站。勾选后额外执行\n"
+                          + shlex.join(apt_removal_command("steam-launcher")) + "\n\n" + detail)
+            self._confirm("清理 Steam 本地文件？", message, "确认清理" if plan.launcher_config else "移到回收站",
+                          lambda: self._remove_steam(plan, purge is not None and purge.get_active()),
+                          destructive=True, detail=detail, extra=purge)
+
+        self._background(lambda: steam_cleanup.plan_removal(desktop), checked)
+
+    def _remove_steam(self, plan, purge_config):
+        if self._busy or self.debs.busy or self.updates.busy:
+            self._toast("应用状态已变化，请重新检查 Steam", error=True)
+            return
+        self._local_job = "steam-cleanup"
+        self._busy.add(self._local_job)
+        self._toast("正在清理 Steam，请留意系统授权窗口" if purge_config else "正在将 Steam 本地文件移到回收站…")
+        desktop = desktop_directory()
+
+        def finished(_result, error):
+            self._busy.discard(self._local_job)
+            self._local_job = None
+            if error:
+                self._show_info("Steam 清理未完成", str(error))
+            else:
+                message = "Steam 本地文件已移到回收站"
+                if plan.launcher_config:
+                    message += "，启动器系统配置" + ("已清除" if purge_config else "已保留")
+                self._toast(message, until_active=True)
+            self.refresh()
+
+        self._background(lambda: steam_cleanup.trash_steam(desktop, plan, purge_config=purge_config),
+                         finished, keep_alive=True)
+
     def uninstall(self, entry):
         if self.debs.busy:
             self._toast("正在处理安装包，请稍后再卸载")
@@ -2264,7 +2586,11 @@ class AppManagerWindow(Gtk.ApplicationWindow):
             self._toast("已有卸载操作正在进行，请稍后重试")
             return
         if entry.cli:
-            self._confirm_cli_removal(entry)
+            if entry.cli.removal_files or entry.cli.uninstall_command:
+                self._preview_uninstall(entry, lambda: running_apps.require_cli_stopped(entry.cli),
+                                        lambda _: self._confirm_cli_removal(entry))
+            else:
+                self._uninstall_help(entry)
             return
         if entry.source == "appimage":
             if entry.appimage_path:
@@ -2285,40 +2611,60 @@ class AppManagerWindow(Gtk.ApplicationWindow):
             self._toast(f"未找到卸载工具 {command[0]}", error=True)
             return
 
-        def previewed(packages, error):
-            self._busy.discard(entry.desktop_id)
-            self._dismiss()
-            if error:
-                self._toast(str(error), error=True)
-                return
-            impact = "这会卸载软件，应用本身将被移除。"
+        steam = steam_cleanup.is_launcher(entry)
+
+        def preview():
+            if steam:
+                steam_cleanup.require_stopped()
+            packages = preview_apt_removal(entry.package) if entry.source == "apt" else [entry.package]
+            if entry.source == "apt" and not steam and steam_cleanup.includes_launcher(packages):
+                steam_cleanup.require_stopped()
+            running_apps.require_packages_stopped(entry, packages)
+            return packages
+
+        def previewed(packages):
+            impact = "将移除下列软件包，个人文件和配置可能会保留。确认后会再次检查应用是否仍在运行。"
+            action = "卸载软件包"
+            if steam:
+                impact = ("仅卸载 Steam 启动器及其系统配置（包括软件源）。" if "purge" in command else
+                          "将卸载 Steam 启动器。")
+                impact += "本地客户端、游戏和账号数据会保留。之后可单独检查本地文件。"
+                action = "卸载启动器及配置" if "purge" in command else "卸载启动器"
             if len(packages) > 1:
-                impact = f"系统预计会同时移除 {len(packages)} 个软件包，请仔细核对。"
+                impact += f"\n系统预计会同时移除 {len(packages)} 个软件包，请仔细核对。"
             detail = "将移除的软件包\n" + "\n".join(packages) + "\n\n执行命令\n" + shlex.join(command)
-            self._confirm(f"卸载“{entry.name}”？", impact, "卸载应用",
+            self._confirm(f"卸载“{entry.name}”？", impact, action,
                           lambda: self._execute_uninstall(entry, command, packages),
                           destructive=True, detail=detail)
 
-        if entry.source == "apt":
-            self._busy.add(entry.desktop_id)
-            self._toast("正在检查卸载会影响哪些软件包…")
-            self._background(lambda: preview_apt_removal(entry.package), previewed)
-        else:
-            previewed([entry.package], None)
+        self._preview_uninstall(entry, preview, previewed)
 
     def _execute_uninstall(self, entry, command, confirmed):
-        if self._busy or entry not in self.apps or command != uninstall_command(entry):
+        if (self._busy or self.debs.busy or self.updates.busy or entry not in self.apps
+                or command != uninstall_command(entry)):
             self._toast("应用状态已改变，请刷新后重新确认", error=True)
             return
         self._busy.add(entry.desktop_id)
+        self._package_job = {app.desktop_id for app in self.apps
+                             if app.source == entry.source and app.flatpak_scope == entry.flatpak_scope
+                             and (app.package in confirmed or app.package == entry.package)}
+        self._filter()
         self._toast(f"正在卸载“{entry.name}”，请留意系统授权窗口")
 
-        def finished(result, error):
+        def finished(outcome, error):
+            self._package_job = None
             self._busy.discard(entry.desktop_id)
+            self._filter()
             if error:
                 self._toast(str(error), error=True)
-            elif result.returncode == 0:
-                self._toast(f"已卸载“{entry.name}”")
+                self.refresh()
+                return
+            result, remaining = outcome
+            if result.returncode == 0:
+                name = "Steam 启动器" if steam_cleanup.is_launcher(entry) else f"软件包 {entry.package}"
+                self._app_removed(entry, f"已移除 {name}" + ("，" + remaining if remaining else ""))
+                if steam_cleanup.is_launcher(entry) and steam_cleanup.client_exists():
+                    self._inspect_steam()
             elif result.returncode == 126:
                 self._toast("已取消卸载")
             else:
@@ -2331,8 +2677,18 @@ class AppManagerWindow(Gtk.ApplicationWindow):
                 raise OSError("应用入口已更改，请重新确认")
             if entry.source == "apt" and sorted(preview_apt_removal(entry.package)) != sorted(confirmed):
                 raise OSError("要移除的软件包已变化，已停止卸载。请重新确认")
-            return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
-                                  text=True, errors="replace", start_new_session=True)
+            if entry.source == "apt" and steam_cleanup.includes_launcher(confirmed):
+                steam_cleanup.require_stopped()
+            running_apps.require_packages_stopped(entry, confirmed)
+            result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
+                                    text=True, errors="replace", start_new_session=True)
+            remaining = ""
+            if result.returncode == 0:
+                try:
+                    remaining = verify_package_removal(entry)
+                except OSError as exc:
+                    raise OSError(f"未确认卸载，{exc}") from exc
+            return result, remaining
 
         self._background(run, finished, keep_alive=True)
 

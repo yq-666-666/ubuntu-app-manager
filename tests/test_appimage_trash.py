@@ -15,6 +15,7 @@ from urllib.parse import unquote
 
 from gi.repository import GLib
 import catalog
+import cli_tools
 import operations
 
 home = Path(sys.argv[1])
@@ -22,6 +23,7 @@ data = home / "data"
 assert Path.home() == home and Path(GLib.get_user_data_dir()) == data
 assert catalog.USER_APPLICATIONS == data / "applications"
 catalog.APPLICATION_DIRS = [catalog.USER_APPLICATIONS]
+cli_tools._APT_ROOT = home
 desktop = home / "Desktop"
 image = home / "Applications" / "示例 100%F.AppImage"
 image.parent.mkdir()

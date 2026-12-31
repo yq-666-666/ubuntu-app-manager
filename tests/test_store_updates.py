@@ -4,7 +4,7 @@ import unittest
 from dataclasses import replace
 from unittest.mock import patch
 
-from store_updates import check_flatpak, check_snap, store_command, verify_store
+from store_updates import check_flatpak, check_snap, store_app_installed, store_command, verify_store
 from update_model import Update, UpdateTarget
 
 
@@ -66,6 +66,21 @@ class StoreTests(unittest.TestCase):
         with self.assertRaises(OSError):
             check_flatpak([FLATPAK], "system")
         self.run.assert_not_called()
+
+    def test_removal_checks_local_snap_instance_and_flatpak_installation(self):
+        self.assertTrue(store_app_installed("snap", "editor_work", None))
+        self.assertFalse(store_app_installed("snap", "editor", None))
+        self.flat_list = "org.example.Editor\n"
+        self.assertTrue(store_app_installed("flatpak", "org.example.Editor", "user"))
+        self.assertIn("--user", self.run.call_args.args[0])
+        self.flat_list = ""
+        self.assertFalse(store_app_installed("flatpak", "org.example.Editor", "system"))
+        self.assertIn("--system", self.run.call_args.args[0])
+        self.flat_list = "unrecognized output"
+        with self.assertRaises(OSError):
+            store_app_installed("flatpak", "org.example.Editor", "user")
+        with self.assertRaises(OSError):
+            store_app_installed("flatpak", "org.example.Editor", None)
 
     def test_snap_only_explicit_instance_and_revision(self):
         item, = check_snap([SNAP, SNAP])

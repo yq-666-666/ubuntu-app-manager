@@ -8,7 +8,7 @@ DATA_DIR="${XDG_DATA_HOME:-${HOME:?}/.local/share}"
 INSTALL_DIR="$DATA_DIR/ubuntu-app-manager"
 DESKTOP_DIR="$DATA_DIR/applications"
 ICON_THEME="$DATA_DIR/icons/hicolor"
-FILES=(app_info.py catalog.py cli_files.py cli_npm.py cli_tools.py operations.py local_apps.py browser_window.py background_browser.py web_uninstall.py ui_widgets.py update_model.py apt_updates.py store_updates.py release_http.py release_sources.py release_providers.py release_vendors.py release_updates.py release_view.py updates.py update_view.py deb_install.py deb_view.py style.css ubuntu-app-manager.svg)
+FILES=(app_info.py self_update.py catalog.py cli_files.py cli_npm.py cli_tools.py operations.py running_apps.py local_apps.py steam_cleanup.py storage_rules.py storage_scan.py storage_charts.py storage_view.py browser_window.py background_browser.py web_uninstall.py ui_widgets.py update_model.py apt_updates.py store_updates.py release_http.py release_sources.py release_providers.py release_vendors.py release_updates.py release_view.py updates.py update_view.py deb_install.py deb_view.py style.css ubuntu-app-manager.svg)
 if (( $# > 1 )) || [[ $# = 1 && $1 != --with-background && $1 != --stage-deb ]]; then
     echo "用法：./install.sh [--with-background]" >&2
     exit 2

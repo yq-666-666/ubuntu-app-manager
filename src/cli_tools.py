@@ -1,4 +1,4 @@
-"""扫描用户级命令入口。发现时只读本地文件，不执行被扫描的程序。"""
+"""扫描用户级命令入口和手动安装的 APT 工具。只读本地记录，不执行被扫描的程序。"""
 from __future__ import annotations
 
 import base64
@@ -42,6 +42,7 @@ class CliTool:
 
 
 _BACKUPS = (".bak", ".old", ".orig", ".save", ".disabled", ".tmp", ".swp")
+_APT_ROOT = Path("/")
 _VERSION = re.compile(r"[0-9]+(?:\.[0-9]+){1,3}(?:-[a-zA-Z0-9.-]+)?")
 _NAMES = {"agy": "AGY CLI", "trae-cli": "TRAE CLI", "qoderclicn": "Qoder CLI",
           "t3": "T3 Code CLI", "codex": "Codex CLI", "copilot": "Copilot CLI"}
@@ -239,15 +240,105 @@ def _tool(home, path, entries, npm, python):
         return tool
 
 
-def discover(home: Path | None = None, path_value: str | None = None) -> list[CliTool]:
-    home = Path(home or Path.home())
+def apt_record_paths() -> tuple[Path, Path]:
+    return _APT_ROOT / "var/lib/dpkg/status", _APT_ROOT / "var/lib/apt/extended_states"
+
+
+def _package_records(path: Path):
+    """只取所需的单行字段。apt_pkg.TagFile 会提前写入全局配置，干扰后续 APT 架构初始化。"""
+    record = {}
+    with path.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            if line == "\n":
+                if record:
+                    yield record
+                    record = {}
+            elif line[0] not in " \t":  # 缩进的描述等续行不是新的字段。
+                key, separator, value = line.partition(":")
+                if not separator or key in record:
+                    raise ValueError("软件包记录格式错误")
+                if key in {"Package", "Auto-Installed", "Status", "Essential", "Priority",
+                           "Version", "Multi-Arch", "Architecture"}:
+                    record[key] = value.strip()
+    if record:
+        yield record
+
+
+def _manual_debs(initial_debs) -> list[tuple[str, str, Path]]:
+    """从本机记录筛选手动安装的工具，不运行 apt-mark 或各命令的 --version。"""
+    status, states = apt_record_paths()
+    try:
+        automatic = {row["Package"] for row in _package_records(states) if row.get("Auto-Installed") == "1"}
+        packages = []
+        for row in _package_records(status):
+            name = row.get("Package", "")
+            if (name in initial_debs or name in automatic
+                    or row.get("Status") not in ("install ok installed", "hold ok installed")
+                    or row.get("Essential") == "yes" or row.get("Priority") in ("required", "important", "standard")
+                    or not re.fullmatch(r"[a-z0-9][a-z0-9+.-]*", name)):
+                continue
+            version = row.get("Version", "")
+            if not re.fullmatch(r"[0-9][a-zA-Z0-9+.~:-]*", version):
+                continue
+            ident = name
+            if row.get("Multi-Arch") == "same":
+                arch = row.get("Architecture", "")
+                if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", arch):
+                    continue
+                ident += ":" + arch
+            packages.append((name, version, status.parent / "info" / (ident + ".list")))
+        return packages
+    except (OSError, ValueError, KeyError):
+        return []
+
+
+def _deb_tool(package: str, version: str, listing: Path) -> CliTool | None:
+    """一个包只列出同名主命令或唯一的命令，不把整套辅助程序放进列表。"""
+    commands = set()
+    try:
+        with listing.open(errors="replace") as files:
+            for line in files:
+                if line.startswith("/usr/share/applications/") and line.rstrip().endswith(".desktop"):
+                    return None
+                if line.startswith("/usr/bin/"):
+                    command = line.removeprefix("/usr/bin/").rstrip("\n")
+                    if COMMAND.fullmatch(command) and not command.casefold().endswith(_BACKUPS):
+                        commands.add(command)
+        if package not in commands and len(commands) != 1:
+            return None
+        command = package if package in commands else next(iter(commands))
+        path = _APT_ROOT / "usr/bin" / command
+        if not stat.S_ISREG(path.lstat().st_mode) or not os.access(path, os.X_OK):
+            return None
+    except OSError:
+        return None
+    name = "GitHub CLI" if command == package == "gh" else command
+    return CliTool(name, command, path, path, (command,), version, "APT / DEB", package,
+                   note="此命令由系统软件包提供。可复制命令或查看路径，请通过 APT 更新或卸载。")
+
+
+def _user_tools(home: Path, path_value: str | None) -> dict[Path, CliTool]:
     npm = {pkg.prefix / "bin" / name: pkg
            for pkg in cli_npm.packages(home, path_value).values() for name in pkg.commands}
     python = _python_scripts(home)
-    tools = [_tool(home, real, entries, npm, python) for real, entries in _commands(home, path_value).items()]
-    return sorted(tools, key=lambda tool: (tool.name.casefold(), tool.command, str(tool.path)))
+    return {real: _tool(home, real, entries, npm, python) for real, entries in _commands(home, path_value).items()}
+
+
+def discover(home: Path | None = None, path_value: str | None = None, *, initial_debs=()) -> list[CliTool]:
+    tools = _user_tools(Path(home or Path.home()), path_value)
+    for record in _manual_debs(initial_debs):
+        tool = _deb_tool(*record)
+        if not tool:
+            continue
+        # 保留用户链接的收藏标识。同名但指向不同文件的命令分开显示。
+        if existing := tools.get(tool.path):
+            tool = replace(tool, command=existing.command, entrypoint=existing.entrypoint,
+                           aliases=tuple(sorted(set(existing.aliases) | {tool.command})))
+        tools[tool.path] = tool
+    return sorted(tools.values(), key=lambda tool: (tool.name.casefold(), tool.command, str(tool.path)))
 
 
 def confirm_tool(expected: CliTool) -> None:
-    if expected not in discover():
+    # 只有用户级入口支持管家内的更新和卸载。确认时无需再读系统软件包清单。
+    if _user_tools(Path.home(), None).get(expected.path) != expected:
         raise OSError("命令、版本或安装来源已变化，请刷新列表后重新确认")

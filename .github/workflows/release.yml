@@ -1,0 +1,65 @@
+name: Build and Publish GitHub Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Test, build DEB, and publish Release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Install GTK and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            python3-gi python3-apt gir1.2-gtk-4.0 gir1.2-atspi-2.0 \
+            apt-utils pkexec bubblewrap xvfb xauth x11-utils desktop-file-utils \
+            shared-mime-info adwaita-icon-theme fonts-noto-cjk librsvg2-common
+
+      - name: Verify version matches tag
+        id: version
+        run: |
+          read -r version _homepage < <(/usr/bin/python3 -I src/app_info.py)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            expected="v${version}"
+            if [[ "$GITHUB_REF_NAME" != "$expected" ]]; then
+              echo "Tag ($GITHUB_REF_NAME) does not match src/app_info.py VERSION ($expected)" >&2
+              exit 1
+            fi
+          fi
+
+      - name: Run full test suite
+        run: ./test.sh
+
+      - name: Build reproducible DEB package
+        run: |
+          ./build-deb.sh
+          (cd dist && sha256sum -c *.deb.sha256)
+          ls -lh dist/
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v${{ steps.version.outputs.version }}"
+          deb_file="dist/ubuntu-app-manager_${{ steps.version.outputs.version }}-1_all.deb"
+          sha_file="${deb_file}.sha256"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$deb_file" "$sha_file" --clobber
+          else
+            gh release create "$tag" "$deb_file" "$sha_file" \
+              --title "应用管家 ${tag}" \
+              --generate-notes
+          fi

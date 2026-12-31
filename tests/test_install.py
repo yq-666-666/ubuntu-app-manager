@@ -95,8 +95,9 @@ class InstallTest(unittest.TestCase):
             note.write_text("个人文件")
             icon.write_text("旧图标")
             run("install.sh")
-            for name in ("app_manager.py", "app_info.py", "catalog.py", "cli_files.py", "cli_npm.py", "cli_tools.py",
-                         "operations.py", "local_apps.py", "browser_window.py",
+            for name in ("app_manager.py", "app_info.py", "self_update.py", "catalog.py", "cli_files.py", "cli_npm.py", "cli_tools.py",
+                         "operations.py", "running_apps.py", "local_apps.py", "steam_cleanup.py",
+                         "storage_rules.py", "storage_scan.py", "storage_charts.py", "storage_view.py", "browser_window.py",
                          "background_browser.py", "web_uninstall.py", "ui_widgets.py", "update_model.py",
                          "apt_updates.py", "store_updates.py", "updates.py", "update_view.py",
                          "release_http.py", "release_sources.py", "release_providers.py", "release_vendors.py",
